@@ -198,9 +198,24 @@ jobs:
               export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
               # macos-26-intel already ships cmake, ninja, pkgconf, rustup, zstd, openssl@3.
               # Install only tiny/bottled formulae via brew so Homebrew never builds cmake/python/z3/llvm from source.
-              brew install --ignore-dependencies dtc bison unifdef mtools erofs-utils
+              brew install --ignore-dependencies dtc bison unifdef erofs-utils
               BISON_PREFIX=$(brew --prefix bison)
               UNIFDEF_PREFIX=$(brew --prefix unifdef)
+
+              MTOOLS_SRC="$(pwd)/local-tools/mtools-src"
+              MTOOLS_DIR="$(pwd)/local-tools/mtools"
+              mkdir -p "$MTOOLS_SRC" "$MTOOLS_DIR"
+              curl -fsSL --connect-timeout 15 --max-time 60 --retry 3 \
+                "https://mirrors.kernel.org/gnu/mtools/mtools-4.0.51.tar.gz" \
+                | tar -xzf - --strip-components=1 -C "$MTOOLS_SRC"
+              (
+                cd "$MTOOLS_SRC"
+                ./configure --prefix="$MTOOLS_DIR" --without-x >/dev/null
+                make -j4 >/dev/null
+                make install >/dev/null
+              )
+              ln -sf "$MTOOLS_DIR/bin/mformat" "$LOCAL_BIN/mformat"
+              ln -sf "$MTOOLS_DIR/bin/mcopy" "$LOCAL_BIN/mcopy"
 
               MICROMAMBA="$(pwd)/local-tools/micromamba"
               curl -fsSL --retry 3 -o "$MICROMAMBA" "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64"
