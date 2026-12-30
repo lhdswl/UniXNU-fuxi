@@ -202,10 +202,15 @@ jobs:
               BISON_PREFIX=$(brew --prefix bison)
               UNIFDEF_PREFIX=$(brew --prefix unifdef)
 
-              LLVM_DIR="$(pwd)/local-tools/llvm-19"
-              mkdir -p "$LLVM_DIR"
-              curl -fsSL --retry 3 "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz" \
-                | tar -xJf - --strip-components=1 -C "$LLVM_DIR"
+              MICROMAMBA="$(pwd)/local-tools/micromamba"
+              curl -fsSL --retry 3 -o "$MICROMAMBA" "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64"
+              chmod +x "$MICROMAMBA"
+              LLVM_DIR="$(pwd)/local-tools/llvm-21"
+              "$MICROMAMBA" create -y -p "$LLVM_DIR" -c conda-forge --override-channels \
+                "clang=21.*" "lld=21.*" "llvm-tools=21.*"
+              if [ ! -x "$LLVM_DIR/bin/clang" ] && [ -x "$LLVM_DIR/bin/clang-21" ]; then
+                ln -sf "$LLVM_DIR/bin/clang-21" "$LLVM_DIR/bin/clang"
+              fi
               if [ ! -x "$LLVM_DIR/bin/lld-link" ] && [ -x "$LLVM_DIR/bin/lld" ]; then
                 ln -sf "$LLVM_DIR/bin/lld" "$LLVM_DIR/bin/lld-link"
               fi
@@ -290,6 +295,9 @@ jobs:
           done
           [ "$ok" = 1 ]
           dtc --version && fsck.erofs --version && glslangValidator --version | head -n 2 && ipsw version && "$TOOLCHAIN_DIR/clang" --version | head -n 1 && "$TOOLCHAIN_DIR/lld-link" --version
+          echo 'static void _smoke_fn(void) {}' | clang -x c -c - -o /tmp/objcopy_smoke.o
+          "$TOOLCHAIN_DIR/llvm-objcopy" --globalize-symbol=__smoke_fn /tmp/objcopy_smoke.o /tmp/objcopy_smoke_out.o
+          rm -f /tmp/objcopy_smoke.o /tmp/objcopy_smoke_out.o
 
       - name: platform seed
         id: seed-key
