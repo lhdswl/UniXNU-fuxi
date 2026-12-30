@@ -14,10 +14,10 @@ kit = "fuxi"
 page_size = 16384
 
 [userdata]
-# 12+256GB Xiaomi 13 (fuxi) LUN 0 userdata partition (4096-byte LBAs), targeted directly
-# via upstream UniXNU/ShengUfs.
-first_lba = 3110976
-last_lba = 62165000
+# 12+256GB Xiaomi 13 (fuxi) LUN 0 60 GiB dual-boot unixnu partition (4096-byte LBAs),
+# targeted via lhdswl/ShengUfs with native-ufs-part=unixnu (fail-closed, zero fallback).
+first_lba = 46121728
+last_lba = 61850367
 lba_bytes = 4096
 
 [components]
@@ -273,7 +273,7 @@ tool = "scripts/build-fuxi-runtime.py"
 target = "ios27"
 build = "24A446"
 gpu_backend = "native"
-data_gib = 195
+data_gib = 40
 skip_setup = true
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 wifi_tool = "scripts/build-wifi-userspace.py"

@@ -70,8 +70,8 @@ def check_configs():
         raise CheckFailure('board.toml [payload.runtime].skip_setup must be true')
 
     ud = board.get('userdata', {})
-    if (ud.get('first_lba'), ud.get('last_lba'), ud.get('lba_bytes')) != (3110976, 62165000, 4096):
-        raise CheckFailure(f'Unexpected 12+256GB fuxi LUN 0 userdata geometry: {ud}')
+    if (ud.get('first_lba'), ud.get('last_lba'), ud.get('lba_bytes')) != (46121728, 61850367, 4096):
+        raise CheckFailure(f'Unexpected 12+256GB fuxi LUN 0 unixnu geometry: {ud}')
 
     kernel_args = board['payload']['kernel_args']
     cmdline = ' '.join(kernel_args)
@@ -331,7 +331,7 @@ def check_hygiene():
     gitmodules = (DEVICE / '.gitmodules').read_text()
     for m in re.finditer(r'url\s*=\s*(\S+)', gitmodules):
         url = m.group(1)
-        if not url.startswith('https://github.com/UniXNU/'):
+        if not (url.startswith('https://github.com/UniXNU/') or url == 'https://github.com/lhdswl/ShengUfs.git'):
             raise CheckFailure(f'.gitmodules URL outside UniXNU org: {url}')
     pat = re.compile('|'.join(re.escape(p) for p in FORBIDDEN_PATTERNS), re.I)
     hits = []
