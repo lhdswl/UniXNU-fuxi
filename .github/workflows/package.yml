@@ -289,7 +289,7 @@ jobs:
             [ -x "$TOOLCHAIN_DIR/$t" ] || { echo "missing LLVM tool: $t"; ok=0; }
           done
           [ "$ok" = 1 ]
-          dtc --version && fsck.erofs --version && glslangValidator --version | head -n 2 && ipsw --version && "$TOOLCHAIN_DIR/clang" --version | head -n 1 && "$TOOLCHAIN_DIR/lld-link" --version
+          dtc --version && fsck.erofs --version && glslangValidator --version | head -n 2 && ipsw version && "$TOOLCHAIN_DIR/clang" --version | head -n 1 && "$TOOLCHAIN_DIR/lld-link" --version
 
       - name: platform seed
         id: seed-key
