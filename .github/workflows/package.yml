@@ -12,6 +12,11 @@ on:
         description: "Run on GitHub-hosted macos-26 instead of the self-hosted unixnu-32g runner"
         type: boolean
         default: false
+      hosted_runner:
+        description: "GitHub-hosted macOS runner label when use_github_hosted is true"
+        type: choice
+        options: ["macos-26-intel", "macos-26"]
+        default: "macos-26-intel"
       ram:
         description: "UEFI RAM memory-map target (default: 12gb for 12+256GB Xiaomi 13)"
         type: choice
@@ -59,7 +64,7 @@ permissions:
 
 jobs:
   package:
-    runs-on: ${{ inputs.use_github_hosted && fromJSON('"macos-26"') || fromJSON('["self-hosted", "macOS", "X64", "unixnu-32g"]') }}
+    runs-on: ${{ inputs.use_github_hosted && inputs.hosted_runner || fromJSON('["self-hosted", "macOS", "X64", "unixnu-32g"]') }}
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
