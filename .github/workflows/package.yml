@@ -190,11 +190,64 @@ jobs:
 
       - name: tools
         run: |
+          LOCAL_BIN="$(pwd)/local-tools/bin"
+          mkdir -p "$LOCAL_BIN"
           if [ "${{ runner.environment }}" != "self-hosted" ]; then
-            brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang erofs-utils
-            LLVM_PREFIX=$(brew --prefix llvm)
-            LLD_PREFIX=$(brew --prefix lld)
-            BISON_PREFIX=$(brew --prefix bison)
+            if [ "$(uname -m)" = "x86_64" ]; then
+              export HOMEBREW_NO_INSTALL_UPGRADE=1
+              export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+              # macos-26-intel already ships cmake, ninja, pkgconf, rustup, zstd, openssl@3.
+              # Install only tiny/bottled formulae via brew so Homebrew never builds cmake/python/z3/llvm from source.
+              brew install dtc bison unifdef mtools erofs-utils
+              BISON_PREFIX=$(brew --prefix bison)
+
+              LLVM_DIR="$(pwd)/local-tools/llvm-19"
+              mkdir -p "$LLVM_DIR"
+              curl -fsSL --retry 3 "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz" \
+                | tar -xJf - --strip-components=1 -C "$LLVM_DIR"
+              if [ ! -x "$LLVM_DIR/bin/lld-link" ] && [ -x "$LLVM_DIR/bin/lld" ]; then
+                ln -sf "$LLVM_DIR/bin/lld" "$LLVM_DIR/bin/lld-link"
+              fi
+              sudo mkdir -p /usr/local/opt
+              sudo ln -sfn "$LLVM_DIR" /usr/local/opt/llvm
+              sudo ln -sfn "$LLVM_DIR" /usr/local/opt/lld
+              LLVM_PREFIX="/usr/local/opt/llvm"
+              LLD_PREFIX="/usr/local/opt/lld"
+
+              IPSW_DIR="$(pwd)/local-tools/ipsw"
+              mkdir -p "$IPSW_DIR"
+              curl -fsSL --retry 3 "https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz" \
+                | tar -xzf - -C "$IPSW_DIR"
+              IPSW_BIN=$(find "$IPSW_DIR" -type f -name ipsw -perm +111 | head -n 1)
+              [ -n "$IPSW_BIN" ] || { echo "ipsw binary not found after extract" >&2; exit 1; }
+              ln -sf "$IPSW_BIN" "$LOCAL_BIN/ipsw"
+
+              GLSLANG_DIR="$(pwd)/local-tools/glslang"
+              mkdir -p "$GLSLANG_DIR"
+              curl -fsSL --retry 3 "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz" \
+                | tar -xzf - -C "$GLSLANG_DIR"
+              GLSLANG_BIN=$(find "$GLSLANG_DIR" -type f -name glslangValidator -perm +111 | head -n 1)
+              [ -n "$GLSLANG_BIN" ] || { echo "glslangValidator not found after extract" >&2; exit 1; }
+              ln -sf "$GLSLANG_BIN" "$LOCAL_BIN/glslangValidator"
+              if [ -x "$(dirname "$GLSLANG_BIN")/glslang" ]; then
+                ln -sf "$(dirname "$GLSLANG_BIN")/glslang" "$LOCAL_BIN/glslang"
+              fi
+
+              if [ -d "/usr/local/opt/rustup/bin" ]; then
+                export PATH="/usr/local/opt/rustup/bin:$PATH"
+                echo "/usr/local/opt/rustup/bin" >> "$GITHUB_PATH"
+              fi
+              if ! command -v rustup >/dev/null 2>&1; then
+                curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
+              fi
+              export PATH="$LOCAL_BIN:$HOME/.cargo/bin:$BISON_PREFIX/bin:$PATH"
+              echo "$LOCAL_BIN" >> "$GITHUB_PATH"
+            else
+              brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang erofs-utils
+              LLVM_PREFIX=$(brew --prefix llvm)
+              LLD_PREFIX=$(brew --prefix lld)
+              BISON_PREFIX=$(brew --prefix bison)
+            fi
           else
             LLVM_PREFIX="/usr/local/opt/llvm"
             LLD_PREFIX="/usr/local/opt/lld"
@@ -230,7 +283,7 @@ jobs:
 
           ok=1
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
-                   mformat mcopy ipsw unifdef zstd fsck.erofs; do
+                   mformat mcopy ipsw unifdef zstd fsck.erofs glslangValidator pkg-config bison; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
           for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
