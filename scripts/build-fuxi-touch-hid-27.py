@@ -577,7 +577,8 @@ def main():
                         extra=bb_inc, is_cpp=True)
     strip_mod_init(llvm, bb_out / 'coachz_baseband.o', bb_out / 'coachz_baseband.late.o', 'coachz_baseband.cpp')
     compile_from_record(cxx_rec, pkg / 'ModemProbe.cpp', bb_out / 'ModemProbe.o', extra=bb_inc, is_cpp=True)
-    bb_objects = [bb_out / 'QcomSdx70Mpss.o', bb_out / 'coachz_baseband.late.o', bb_out / 'ModemProbe.o']
+    compile_from_record(bsd_rec, pkg / 'FuxiGnss.c', bb_out / 'FuxiGnss.o', extra=['-I', pkg], is_cpp=False)
+    bb_objects = [bb_out / 'QcomSdx70Mpss.o', bb_out / 'coachz_baseband.late.o', bb_out / 'ModemProbe.o', bb_out / 'FuxiGnss.o']
     for src in (
         sdx70_dir / 'transport/QcomQrtr.c',
         sdx70_dir / 'transport/QcomRmtfs.c',

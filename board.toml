@@ -148,6 +148,10 @@ root_policies = "{tree}/build/sheng-source-storage/root-policies.bin"
 text_fixups = [
   # V57AP (iPhone 17) QuartzCore -[CASecureIndicatorLayer _copyRenderLayer:layerFlags:commitFlags:]
   "dyld_shared_cache_arm64e.01,416f058,21020054,11000014",
+  # V57AP (24A446) QuartzCore CA::Display::MaxEarlyWakeupOffset() returns 0: apps wake together with the compositor and every frame has the
+  # whole refresh. Woken earlier (4 ms here, 1 ms on 120 Hz iPhones), a frame that takes about that long makes the compositor's pass or misses it at
+  # random: two frames in one refresh, none in the next.
+  "dyld_shared_cache_arm64e.01,40b9ac0,000140f9,000080d2",
   # V57AP (iPhone 17) UIKitCore -[UIKeyboardInputModeController isDictationLanguageEnabled:]
   "dyld_shared_cache_arm64e.01,4c8e65c,17010037,08000014",
   # V57AP (iPhone 17) UIKitCore -[UIDictationController init]
@@ -166,6 +170,9 @@ text_fixups = [
   # (freezer_app_ranking_model.mlmodelc absent on 24A446), branch to clean epilogue 0x1000b78e0 instead of
   # passing nil to +[NSURL fileURLWithPath:] (restores functional dasd under lite=0 & fixes Preferences XPC hang).
   "dasd,b7748,400200b4,c00c00b4",
+  # V57AP (24A446) locationd, choice of the GNSS backend by model: an iPhone 17 goes to Apple's PDS service in the modem, which Qualcomm's own modem
+  # firmware does not have. The test for com.apple.gpsd models -> yes at this one place, so locationd uses fuxi-gpsd (package/fuxi-gpsd.m).
+  "locationd,176e0dc,9674a897,20008052",
   # V57AP (24A446) WeatherUI -[MetalDeviceInfo supportXR10ForDevice:] & -[MetalDeviceInfo supportXR10]:
   # hardcoded mov w0, #1; ret -> mov w0, #0; ret so WeatherUI uses native sRGB (Adreno 740 has no HW XR10).
   "dyld_shared_cache_arm64e.28,39663e8,20008052,00008052",
@@ -182,20 +189,16 @@ text_fixups = [
   "dyld_shared_cache_arm64e.13,1f29ec,78a20039,7fa20039",
   "dyld_shared_cache_arm64e.13,1f2a3c,68a24039,28008052",
   "dyld_shared_cache_arm64e.13,1f2a88,68a24039,28008052",
-  # V57AP (24A446) SpringBoardHome SBHScreenTypeForBounds: 360x800 pt matches no listed iPhone size and takes the last
-  # entry. Select D93Zoomed (26, iPhone 16 Pro / 17 family with an island; same 320x693 pt icon layout) for it instead of
-  # D22Zoomed (4, iPhone X notch), so UIKit and SystemStatusUI pick a DynamicSplit status bar.
-  "dyld_shared_cache_arm64e.17,4b7b484,89008052,49038052",
-  # V57AP (24A446) SpringBoard UISDisplaySingleRectShape for screen types 25/26: sensor area in panel pixels (3 px/pt),
-  # x=398 y=9 w=284 h=110. Size is Apple's compact island; it is centered on the punch hole, center (540,64) radius 34 px
-  # (config_mainBuiltInDisplayCutout in LineageOS/android_device_xiaomi_fuxi FrameworkResOverlayFuxi config.xml:482).
-  "dyld_shared_cache_arm64e.36,4d51f30,1f000071c8260090007945fdc8260090,0810611ec82600900b7945fda82600f0",
-  "dyld_shared_cache_arm64e.36,4d51f40,018545fd2b1c601ec8260090008945fd,090d44fd080fe8d20800dcf20c01679e",
-  "dyld_shared_cache_arm64e.36,4d51f50,c8260090018d45fd,0a50641e7c000014",
+  # iOS renders at the iPhone 17 size 1206x2622 (402x874 pt, screen type 25) and the DPU scales it to the panel's 1080x2400 (fuxi-canvas).
+  # V57AP (24A446) SpringBoard UISDisplaySingleRectShape for that size: the sensor area is Apple's compact island, 284x110 px at x=461, moved
+  # from y=42 to y=15. Its center (603,70) is the punch hole's: (540,64) on the panel, radius 34 px (config_mainBuiltInDisplayCutout in
+  # LineageOS/android_device_xiaomi_fuxi FrameworkResOverlayFuxi config.xml:482), times 1206/1080 and 2622/2400.
+  "dyld_shared_cache_arm64e.36,4d51f30,1f000071,ff031f6b",
+  "dyld_shared_cache_arm64e.36,4d51fac,a808e8d20a01679e,0ad0651e1f2003d5",
   # V57AP (24A446) SpringBoardUIServices SBUISystemApertureLayoutMetrics: the island matches the sensor area above.
-  # _minimumScreenEdgeInset for artwork subtype 2622: 14 pt -> 3 pt. _device6_3or6_9InchPredatesCompactIslandWidth -> NO
+  # _minimumScreenEdgeInset for artwork subtype 2622: 14 pt -> 5 pt. _device6_3or6_9InchPredatesCompactIslandWidth -> NO
   # (94.67x36.67 pt compact island instead of 125 pt).
-  "dyld_shared_cache_arm64e.09,799a318,880500b008cd41fd,0810611e1f2003d5",
+  "dyld_shared_cache_arm64e.09,799a318,880500b008cd41fd,0890621e1f2003d5",
   "dyld_shared_cache_arm64e.09,799a290,00817b39,00008052",
 ]
 # Static switches (owner-staged-apps, owner-dataprotect, uefi-watchdog, timebase-user, cs-lazy,
@@ -232,6 +235,8 @@ kernel_args = [
   "dpu-scanout=2",
   "dpu-ubwc=2",
   "dpu-vblank=1",
+  "fuxi-canvas=1206",
+  "fuxi-canvas-h=2622",
   "vsync=120",
   "h16-plat=0x61",
   "camera-caps=1",
@@ -344,9 +349,9 @@ model = "V57AP"
 "island-notch-location" = 144
 
 [adt.product.bytes]
-# u32 numerator, u32 denominator: 118/3 = 39.33 pt. The panel corner radius is 118 px (rounded_corner_radius_top/bottom in
+# u32 numerator, u32 denominator: 130/3 = 43.33 pt at 1206x2622. The panel corner radius is 118 px (rounded_corner_radius_top/bottom in
 # LineageOS/android_device_xiaomi_fuxi FrameworkResOverlayFuxi dimens.xml) at 3 px/pt.
-"display-corner-radius" = "7600000003000000"
+"display-corner-radius" = "8200000003000000"
 
 [adt.buttons.string]
 compatible = "buttons"

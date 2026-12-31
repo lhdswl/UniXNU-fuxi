@@ -79,6 +79,7 @@ extern volatile uint32_t native_external_display_active __attribute__((weak_impo
 extern volatile uint32_t sheng_thermal_pressure_level __attribute__((weak_import));
 extern uint32_t sheng_walt_cpu_scale[8] __attribute__((weak_import));                  // osfmk/kern/sched_prim.c
 extern uint32_t sheng_walt_cpu_task_demand(unsigned int cpu) __attribute__((weak_import));
+extern uint32_t sheng_walt_prime_up __attribute__((weak_import)), sheng_walt_prime_down __attribute__((weak_import));
 extern volatile uint32_t sheng_sched_low_power __attribute__((weak_import));
 extern void sheng_wifi_awdl_panel_power(int on) __attribute__((weak_import));
 bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out) __attribute__((weak_import));
@@ -282,6 +283,7 @@ struct Levels {
 };
 Levels gLevels[3];
 uint32_t gFloorKHz;
+uint32_t gScrollHint = 1;
 uint64_t gClockSum[3][4];    // since the last read: us, us x MHz, busy us, busy us x MHz
 uint32_t gLastAwdlPanelOff = 0u;
 bool gBoostEnabled;
@@ -591,9 +593,11 @@ void governorThread(void *, wait_result_t) {
     unsigned cur[3] = {};
     bool ready[3] = {}, l3Ready = false;
     fuxi_walt_cpu walt[kCpus] = {};
-    uint64_t touchAbs = 0, touchEnd = 0, wakeAbs = 0, wakeEnd = 0, frameAbs = 0, frameEnd = 0;
+    uint64_t touchAbs = 0, touchEnd = 0, wakeAbs = 0, wakeEnd = 0, frameAbs = 0, frameEnd = 0, scrollAbs = 0, scrollEnd = 0;
+    bool scrolling = false;
     nanoseconds_to_absolutetime((uint64_t)FUXI_TOUCH_BOOST_MS * 1000000, &touchAbs);
     nanoseconds_to_absolutetime((uint64_t)FUXI_WAKE_BOOST_MS * 1000000, &wakeAbs);
+    nanoseconds_to_absolutetime((uint64_t)FUXI_SCROLL_MAX_MS * 1000000, &scrollAbs);
     nanoseconds_to_absolutetime((uint64_t)kFrameHoldMs * 1000000, &frameAbs);
     // Touch reports (native_hid_input_events[6]), hardware and home button events ([4], [5]; [3] is a 1 s periodic tick) and the
     // keyboard cover's reports (native_keyboard_hid_stats[1]).
@@ -686,6 +690,7 @@ void governorThread(void *, wait_result_t) {
             if (!panelOff) {
                 if (t >= touchEnd) native_cpufreq_boosts = native_cpufreq_boosts + 1;
                 touchEnd = t + touchAbs;
+                scrollEnd = t + scrollAbs;
             }
         }
         const uint32_t nowWake = __atomic_load_n(&gWakeBoostSeq, __ATOMIC_ACQUIRE);
@@ -707,6 +712,12 @@ void governorThread(void *, wait_result_t) {
         }
         const bool framing = !panelOff && t < frameEnd, touching = !panelOff && t < touchEnd, waking = !panelOff && t < wakeEnd;
         if (framing) native_cpufreq_frame[1] = native_cpufreq_frame[1] + 1;
+        scrolling = touching || (scrolling && framing && t < scrollEnd && __atomic_load_n(&gScrollHint, __ATOMIC_RELAXED));
+        if (&sheng_walt_prime_up && &sheng_walt_prime_down) {
+            const bool low = scrolling && powerMode != SHENG_PM_LOW_POWER && __atomic_load_n(&gScrollHint, __ATOMIC_RELAXED);
+            __atomic_store_n(&sheng_walt_prime_up, low ? (uint32_t)FUXI_SCROLL_PRIME_UP : (uint32_t)FUXI_PRIME_UP, __ATOMIC_RELAXED);
+            __atomic_store_n(&sheng_walt_prime_down, low ? (uint32_t)FUXI_SCROLL_PRIME_DOWN : (uint32_t)FUXI_PRIME_DOWN, __ATOMIC_RELAXED);
+        }
         uint64_t busy[3] = {};   // per mille of the busiest CPU
         uint32_t cpuBusy[kCpus] = {};
         for (unsigned c = 0; c < kCpus; ++c) {
@@ -735,7 +746,7 @@ void governorThread(void *, wait_result_t) {
             if (next > domainKHz[d]) domainKHz[d] = next;
             fuxi_memlat_add(&memWant, d, (uint32_t)((uint64_t)ranKHz * cpuBusy[c] / 1000u));
         }
-        if (touching && memWant.l3_khz < FUXI_TOUCH_L3_KHZ) memWant.l3_khz = FUXI_TOUCH_L3_KHZ;
+        if (scrolling && memWant.l3_khz < FUXI_TOUCH_L3_KHZ) memWant.l3_khz = FUXI_TOUCH_L3_KHZ;
         snapshotBegin(t, ns, cpuBusy, rec.flags);
         ShengThermalBoostSnapshot latest = {};
         if (&sheng_thermal_boost_snapshot && sheng_thermal_boost_snapshot(&latest)) {
@@ -757,7 +768,7 @@ void governorThread(void *, wait_result_t) {
             : (skinMode == 2u || powerMode == SHENG_PM_HIGH_POWER) ? FUXI_SCENE_PERFORMANCE
             : FUXI_SCENE_NORMAL;
         fuxi_skin_update(&skinSt, skinMc, skinScene, skinKHz);
-        if (touching && powerMode != SHENG_PM_LOW_POWER) fuxi_scroll_raise(skinMc, skinKHz);
+        if (scrolling && powerMode != SHENG_PM_LOW_POWER) fuxi_scroll_raise(skinMc, skinKHz);
         const uint32_t heatMask = kAllCpus & ~(heatPaused | (skinSt.ccc ? (uint32_t)FUXI_SKIN_CCC_CPUS : 0u) |
             (haveTsnap && tsnap.xo_tier ? (uint32_t)FUXI_XO_PAUSE_CPUS : 0u));
         for (unsigned d = 0; d < 3; ++d) {
@@ -801,6 +812,7 @@ void governorThread(void *, wait_result_t) {
             }
             uint32_t lowKHz = minKHz(d, panelOff);
             if (touching && lowKHz < fuxi_touch_khz[d]) lowKHz = fuxi_touch_khz[d];
+            if (scrolling && lowKHz < fuxi_scroll_khz[d]) lowKHz = fuxi_scroll_khz[d];
             if (waking && lowKHz < fuxi_wake_khz[d]) lowKHz = fuxi_wake_khz[d];
             unsigned want = levelFor(l, domainKHz[d] > lowKHz ? domainKHz[d] : lowKHz);
             if (want > maxAt) want = maxAt;
@@ -1015,6 +1027,14 @@ extern "C" void fuxi_cpufreq_wake(void) {
 
 extern "C" void sheng_cpufreq_sleep_quiesce(void) {
     quiesceForSleep();
+}
+
+// Whether a touch starts the stock scroll hint (1) or only raises the minimums for FUXI_TOUCH_BOOST_MS (0, for a comparison).
+extern "C" int sheng_cpufreq_scroll_control(int set, int value) {
+    if (!set) return (int)__atomic_load_n(&gScrollHint, __ATOMIC_RELAXED);
+    if (value < 0 || value > 1) return -2;
+    __atomic_store_n(&gScrollHint, (uint32_t)value, __ATOMIC_RELAXED);
+    return 0;
 }
 
 // The lowest frequency of every domain in MHz, held for a measurement (0 none).

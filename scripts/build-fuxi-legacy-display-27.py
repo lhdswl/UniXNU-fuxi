@@ -101,6 +101,10 @@ PROTOTYPES = {
     'cancelSwapsAfterTimeout': 'bool cancelSwapsAfterTimeout()',
     'create_default_fb_surface': 'void create_default_fb_surface()',
     'protectionBits': 'uint64_t protectionBits()',
+    'setNotifyTagMaskGated': 'IOReturn setNotifyTagMaskGated(uint32_t,void *,uint32_t)=0',
+    'setFrameInfoNotificationState': 'IOReturn setFrameInfoNotificationState(void *,bool)=0',
+    'doSwapInfoNotify': 'IOReturn doSwapInfoNotify(void *,const void *)=0',
+    'finfoSupportIOSharedQueue': 'bool finfoSupportIOSharedQueue()',
 }
 
 by_slot = {slot: name for name, slot in abi['methods'].items()}
@@ -128,6 +132,10 @@ static constexpr unsigned kRequestRect0={R['rect0']},kRequestRect1={R['rect1']},
 #define NATIVE_LEGACY_LEAVES(LEAF) {leaves}
 #define NATIVE_LEGACY_DEFAULT_SURFACE 1
 #define NATIVE_LEGACY_CANCEL_SWAPS 1
+// Every completed swap tells its clients when it was shown (type 3 notifications); the render server's timer follows those times.
+#define NATIVE_LEGACY_SWAP_INFO 1
+static constexpr unsigned kLegacyCurrentSwap={D['current']},kRequestDropReasons={R['drop_reasons']},kRequestSwapInfoB={R['swap_info_b']};
+static constexpr unsigned kNotifyAsyncReference={abi['notify']['async_reference']},kNotifyMask={abi['notify']['mask']},kNotifyLastTime={abi['notify']['last_time']};
 {PROTECTION_DEFINE}static constexpr unsigned kLegacyDefaultSurface={D['default_surface']};
 {''.join(renames)}class IOMobileFramebufferLegacy : public IOService {{
  OSDeclareAbstractStructors(IOMobileFramebufferLegacy)

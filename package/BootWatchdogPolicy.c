@@ -63,7 +63,8 @@ static const char lite_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
 // disable-jobs: siriactionsd starts the Shortcuts index (BackgroundShortcutRunner), about 4 cores for 9 minutes after a boot;
 // modelcatalogd serves Apple Intelligence models; mediaanalysisd and photoanalysisd analyse the photo library while it charges,
 // about 2.5 cores. enable-jobs= brings any of them back.
-// disable-execs: WeatherPoster triggers a silent hard lockup without a panic on both 1080x2400 and 1206x2622 renders.
+// disable-execs: the phone stops dead, without a panic, about a second after the Weather wallpaper starts rendering (observed on both
+// 1080x2400 and 1206x2622). The Weather app is a program of its own and renders without it.
 // NOTE: vmm-hide is intentionally NOT set here because fuxi-vmm-present-proc-filter.patch defines
 // the complete 47-process iOS 27 native_vmm_hide_default[] (including Weather/WeatherWidget,
 // corebrightnessd, ControlCenter, wifip2pd, sharingd, rapportd, backboardd, CommCenter*, AppStore,
@@ -85,6 +86,8 @@ char PE_builtin_boot_args[] =
     "disable-execs=WeatherPoster"
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     " gop-timed-present=1 platform-sleep=1 thermal-level=1 board-clock=7"
+#else
+    " gop-timed-present=2"
 #endif
     ;
 

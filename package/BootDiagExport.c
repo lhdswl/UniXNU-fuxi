@@ -528,6 +528,15 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_soc_sleep, CTLTYPE_STRING | CTLFLAG_RD | CTL
 extern volatile uint64_t sheng_frame_gaps[12] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_frame_lag[8] __attribute__((weak_import));      // refreshes shown after the requested time: -2 to 4, unknown
 extern volatile uint32_t native_legacy_timed_present __attribute__((weak_import));
+extern volatile uint64_t native_legacy_frame_log[1024][3] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_frame_log_count __attribute__((weak_import));
+static int unixnu_frame_log SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&native_legacy_frame_log) return ENOTSUP;
+    return SYSCTL_OUT(req, (const void *)(uintptr_t)native_legacy_frame_log, sizeof(native_legacy_frame_log));
+}
+static const char d_frame_log[] BDE_DC = "The last 1024 frames: accepted, requested and shown time in 24 MHz ticks";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_frame_log, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_frame_log, "S", d_frame_log);
 static int unixnu_frames SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     if (!&sheng_frame_gaps) return ENOTSUP;
@@ -560,7 +569,7 @@ static const char d_prime_rule[] BDE_DC = "Threads that get the prime core: 0 fo
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_prime_rule, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_prime_rule, "I", d_prime_rule);
 static int unixnu_timed_present_control(int set, int value) {
     if (!set) return (int)native_legacy_timed_present;
-    if (value < 0 || value > 1) return -2;
+    if (value < 0 || value > 2) return -2;
     native_legacy_timed_present = (uint32_t)value;
     return 0;
 }
@@ -568,7 +577,7 @@ static int unixnu_timed_present SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     return &native_legacy_timed_present ? unixnu_sleep_int(oidp, req, unixnu_timed_present_control) : ENOTSUP;
 }
-static const char d_timed_present[] BDE_DC = "Swaps wait for the display time the compositor asked for (boot argument gop-timed-present)";
+static const char d_timed_present[] BDE_DC = "Swaps wait for the display time the compositor asked for: 0 off, 1 except targets just under a refresh late, 2 all (boot argument gop-timed-present)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_timed_present, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_timed_present, "I", d_timed_present);
 extern int sheng_cpufreq_floor_control(int set, int value) __attribute__((weak_import));
 extern int sheng_cpufreq_skin_control(int set, int value) __attribute__((weak_import));
@@ -577,6 +586,13 @@ static int unixnu_cpu_floor SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     return &sheng_cpufreq_floor_control ? unixnu_sleep_int(oidp, req, sheng_cpufreq_floor_control) : ENOTSUP;
 }
+extern int sheng_cpufreq_scroll_control(int set, int value) __attribute__((weak_import));
+static int unixnu_scroll_hint SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &sheng_cpufreq_scroll_control ? unixnu_sleep_int(oidp, req, sheng_cpufreq_scroll_control) : ENOTSUP;
+}
+static const char d_scroll_hint[] BDE_DC = "A touch starts the stock scroll hint: minimum clocks and a low bar for the prime core until frames stop";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_scroll_hint, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_scroll_hint, "I", d_scroll_hint);
 static const char d_cpu_floor[] BDE_DC = "Lowest CPU frequency in MHz held for a measurement (0 governor)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_floor, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_cpu_floor, "I", d_cpu_floor);
 static int unixnu_cpu_skin SYSCTL_HANDLER_ARGS {
@@ -620,6 +636,16 @@ static int unixnu_gpu_clocks SYSCTL_HANDLER_ARGS {
 }
 static const char d_gpu_clocks[] BDE_DC = "GPU since the last read: mean MHz, busy per mille, mean MHz while busy, busy us; boosts for late frames since boot";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_gpu_clocks, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_gpu_clocks, "A", d_gpu_clocks);
+extern int coachz_baseband_services_text(char *out, size_t capacity) __attribute__((weak_import));
+static int unixnu_modem_services SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    char out[512] = {0};
+    if (!&coachz_baseband_services_text) return ENOTSUP;
+    (void)coachz_baseband_services_text(out, sizeof out);
+    return SYSCTL_OUT(req, out, strlen(out) + 1);
+}
+static const char d_modem_services[] BDE_DC = "QMI services the modem announced (service:instance, hex)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_modem_services, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_modem_services, "A", d_modem_services);
 static const char d_gpu_level[] BDE_DC = "GPU level held for a measurement (0 governor, 1 to 8 for 220 to 680 MHz)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_gpu_level, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_gpu_level, "I", d_gpu_level);
 

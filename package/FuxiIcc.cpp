@@ -21,6 +21,7 @@
 #include <string.h>
 #include <sys/errno.h>
 #include "AppsSmmuLock.h"
+#include "FuxiCanvas.h"
 #define FUXI_ICC_API
 #include "FuxiIcc.h"
 extern "C" {
@@ -613,11 +614,16 @@ extern "C" void fuxi_icc_put(struct fuxi_icc_path *path) {
 
 extern "C" void fuxi_icc_start(void) {
     static bool started;
+    uint32_t displayAvg = 0;
     if (__atomic_exchange_n(&started, true, __ATOMIC_ACQ_REL)) return;
     for (const FixedClient &c : fixedClients) {
         struct fuxi_icc_path *path = fuxi_icc_get(c.name, c.src, c.dst, FUXI_ICC_TAG_ACTIVE_ONLY);
         if (!path) return;
-        if (const int error = fuxi_icc_set_bw(path, c.avg, c.peak)) printf("[fuxi-icc] %s: error %d\n", c.name, error);
+        uint32_t avg = c.avg, w = 0, h = 0;
+        // _dpu_plane_calc_bw of a scaled layer: fetched width x lines sent x refresh rate x 4 bytes x fetched lines / shown lines.
+        if (c.src == FUXI_ICC_MASTER_MDP && fuxi_canvas(&w, &h)) displayAvg = (uint32_t)((uint64_t)w * 2684 * 120 * 4 / 1000 * h / FUXI_PANEL_H);
+        if (displayAvg && (c.src == FUXI_ICC_MASTER_MDP || !strcmp(c.name, "dpu-ebi"))) avg = displayAvg;
+        if (const int error = fuxi_icc_set_bw(path, avg, c.peak)) printf("[fuxi-icc] %s: error %d\n", c.name, error);
     }
     IccGuard guard;
     if (guard.lock && gOn) endBootPhase();

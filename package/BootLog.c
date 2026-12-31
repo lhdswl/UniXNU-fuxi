@@ -10,6 +10,7 @@
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <IOKit/IOLib.h>
+#include <stdarg.h>
 #include <string.h>
 
 struct boot_log_msgbuf {
@@ -464,9 +465,75 @@ static void fuxi_boot_log_thread(void *arg, wait_result_t wr) {
     }
 }
 
+/*
+ * The console in the memory the stock kernel gives ramoops (xiaomi-sm8550-common.dtsi ramoops@a7000000, console-size 0x200000):
+ * recovery's kernel finds it after a warm reset and shows it as /sys/fs/pstore/console-ramoops. Layout and signature:
+ * fs/pstore/ram_core.c struct persistent_ram_buffer. fuxi_ramoops_note writes there alone, for events too frequent for the log.
+ */
+extern int vsnprintf(char *str, size_t size, const char *format, va_list ap);
+extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
+extern void (*native_log_tap)(char c) __attribute__((weak_import));
+enum { kRamoopsBase = 0xa7000000u, kRamoopsConsole = 0x200000u, kRamoopsHeader = 12u, kRamoopsSig = 0x43474244u };
+static volatile uint32_t *gRamoops;
+static uint32_t gRamoopsAt;
+static void fuxi_ramoops_putc(char c) {
+    const uint32_t room = kRamoopsConsole - kRamoopsHeader;
+    const uint32_t at = __atomic_fetch_add(&gRamoopsAt, 1u, __ATOMIC_RELAXED);
+    ((volatile char *)gRamoops)[kRamoopsHeader + at % room] = c;
+    if (c != '\n') return;
+    gRamoops[1] = (at + 1u) % room;
+    gRamoops[2] = at + 1u < room ? at + 1u : room;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+void fuxi_ramoops_note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void fuxi_ramoops_note(const char *fmt, ...) {
+    if (!gRamoops) return;
+    char line[200];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = vsnprintf(line, sizeof(line) - 1u, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    const unsigned len = (unsigned)n < sizeof(line) - 1u ? (unsigned)n : (unsigned)sizeof(line) - 2u;
+    line[len] = '\n';
+    for (unsigned i = 0; i <= len; ++i) fuxi_ramoops_putc(line[i]);
+}
+/* After a panic: the whole console goes to the log window of the storage too (block kLogPanicFirst on), then a warm restart. */
+extern void (*native_panic_done)(void) __attribute__((weak_import));
+extern void boot_reset_panic_restart(void) __attribute__((weak_import));
+enum { kLogPanicFirst = 1024u };
+static void fuxi_panic_done(void) {
+    static uint32_t once;
+    if (__atomic_exchange_n(&once, 1u, __ATOMIC_ACQ_REL)) return;
+    if (gRamoops && gChunk && &native_ufs_log_panic && native_ufs_log_panic()) {
+        gRamoops[1] = gRamoopsAt % (kRamoopsConsole - kRamoopsHeader);
+        for (uint32_t block = 0; block < kRamoopsConsole / kLogBlock; block += kLogChunkBlocks) {
+            const volatile uint32_t *from = gRamoops + block * (kLogBlock / 4u);
+            for (uint32_t i = 0; i < kLogChunkBlocks * kLogBlock / 4u; ++i) ((uint32_t *)(void *)gChunk)[i] = from[i];
+            if (!native_ufs_log_write(kLogPanicFirst + block, kLogChunkBlocks, gChunk)) break;
+        }
+        (void)native_ufs_log_sync();
+    }
+    if (&boot_reset_panic_restart) boot_reset_panic_restart();
+}
+static void fuxi_ramoops_start(void) {
+    if (!&native_log_tap) return;
+    volatile uint32_t *map = (volatile uint32_t *)ml_io_map_wcomb(kRamoopsBase, kRamoopsConsole);
+    if (!map) return;
+    map[1] = 0u;
+    map[2] = 0u;
+    map[0] = kRamoopsSig;
+    gRamoops = map;
+    __asm__ volatile("dsb sy" ::: "memory");
+    native_log_tap = fuxi_ramoops_putc;
+    if (&native_panic_done) native_panic_done = fuxi_panic_done;
+    printf("[fuxi-log] ramoops console at 0x%x\n", (unsigned)kRamoopsBase);
+}
+
 static void fuxi_boot_log_start(void) {
     if (__atomic_exchange_n(&gThreadStarted, 1, __ATOMIC_ACQ_REL)) return;
     thread_t thr = THREAD_NULL;
+    fuxi_ramoops_start();
     if (kernel_thread_start_priority(fuxi_boot_log_thread, NULL, BASEPRI_KERNEL, &thr) == KERN_SUCCESS && thr) {
         thread_deallocate(thr);
     } else {

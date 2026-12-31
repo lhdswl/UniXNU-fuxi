@@ -23,6 +23,7 @@
 #include <sys/errno.h>
 
 extern "C" {
+#include "FuxiGnss.h"
 #include "FatVolume.h"
 #include "QcomSdx70Baseband.h"
 #include "AppsSmmuLock.h"
@@ -495,12 +496,13 @@ void onLocServer(void *, uint32_t instance, uint32_t node, uint32_t port, bool p
     native_gnss_loc_stats[3] = port;
     IOLog("[fuxi-gnss] LOC(0x10) %s inst=0x%x node=%u port=%u\n",
           present ? "up" : "down", instance, node, port);
+    fuxi_gnss_server(node, port, present);
 }
 
-void onLocData(void *, uint32_t srcNode, uint32_t srcPort, const uint8_t *, uint32_t length) {
-    (void)srcNode; (void)srcPort;
+void onLocData(void *, uint32_t, uint32_t, const uint8_t *body, uint32_t length) {
     native_gnss_loc_stats[4] = native_gnss_loc_stats[4] + 1u;
     native_gnss_loc_stats[5] = length;
+    fuxi_gnss_message(body, length);
 }
 
 // ---- IODT /baseband (Mav25) & /chosen/coachz-baseband properties ----
@@ -618,6 +620,7 @@ void modemThread(void *, wait_result_t) {
     cfg.enable_ims_sim2 = true;
     cfg.enable_wan = true;
 
+    fuxi_gnss_start();
     native_modem_probe_stats[0] = 2;
     const int rc = qcom_sdx70_start(&cfg);
     native_modem_probe_stats[1] = rc;

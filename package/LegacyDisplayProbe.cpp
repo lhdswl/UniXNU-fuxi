@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Xiaomi 13 (fuxi) GOP framebuffer and AppleKeyStore display probe for iOS 27 (24A446).
+#include "FuxiCanvas.h"
+extern "C" int fuxi_mm_display_clock(uint32_t mhz) __attribute__((weak_import));
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -628,6 +630,21 @@ __attribute__((noreturn, noinline)) void native_legacy_backend_guard(unsigned sl
           native_legacy_swap_validation_result, native_legacy_swap_validation_reason,
           (unsigned)native_legacy_transfer_status, native_legacy_transfer_bytes, native_legacy_retirement_calls,
           native_legacy_prepare_reason, native_legacy_prepare_attempts);
+}
+
+// The size iOS renders at (FuxiCanvas.h). The DPU fetches more lines than it sends, so its core clock follows Linux dpu_plane.c
+// _dpu_plane_calc_clk: panel width x lines sent x refresh rate x fetched lines / shown lines, rounded up to the rates of the clock.
+extern "C" bool native_legacy_canvas(uint32_t consoleWidth, uint32_t consoleHeight, uint32_t *width, uint32_t *height) {
+    uint32_t w = 0, h = 0;
+    if (consoleWidth != FUXI_PANEL_W || consoleHeight != FUXI_PANEL_H || !fuxi_canvas(&w, &h) || !&fuxi_mm_display_clock) return false;
+    uint32_t mhz = 0;
+    if (!PE_parse_boot_argn("fuxi-canvas-mhz", &mhz, sizeof(mhz))) mhz = 514;
+    const int error = fuxi_mm_display_clock(mhz);
+    printf("NativeLegacyDisplay: canvas %ux%u, display clock %u MHz error %d\n", w, h, mhz, error);
+    if (error) return false;
+    *width = w;
+    *height = h;
+    return true;
 }
 
 void native_legacy_display_probe(void) {

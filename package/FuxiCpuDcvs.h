@@ -237,9 +237,13 @@ static const uint32_t fuxi_walt_rtg_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = {
 /* [perf] Id 0x1094 Type 120: the silver minimum while the display runs at 120 Hz. */
 enum { FUXI_WALT_SILVER_120HZ_KHZ = 600000 };
 /* Touch. [boot] input_boost_freq, silver only, for input_boost_ms after the event; [perf] Id 0x1080 Type 1 Fps 120, the scroll hint:
- * minimum frequencies and the L3 minimum. There is no scroll hint here, so a touch counts as one. */
-enum { FUXI_TOUCH_BOOST_MS = 100, FUXI_TOUCH_L3_KHZ = 864000 };
+ * minimum frequencies, the L3 minimum, and the shares of a gold core's capacity at which a task moves to the prime core and back
+ * (SCHED_UP_DOWN_MIGRATE 0x0023000A). The hint lasts until the list comes to rest. Nothing announces a scroll here: a touch starts one, and it goes
+ * on while frames follow each other, for at most FUXI_SCROLL_MAX_MS after the last touch. */
+enum { FUXI_TOUCH_BOOST_MS = 100, FUXI_TOUCH_L3_KHZ = 864000, FUXI_SCROLL_MAX_MS = 5000 };
+enum { FUXI_PRIME_UP = 95, FUXI_PRIME_DOWN = 85, FUXI_SCROLL_PRIME_UP = 0x23, FUXI_SCROLL_PRIME_DOWN = 0x0a };
 static const uint32_t fuxi_touch_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1228800, 1000000, 1000000 };
+static const uint32_t fuxi_scroll_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1100000, 1000000, 1000000 };
 /* [boot] powerkey_input_boost_freq and _ms. */
 enum { FUXI_WAKE_BOOST_MS = 400 };
 static const uint32_t fuxi_wake_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1785600, 2592000, 2476800 };

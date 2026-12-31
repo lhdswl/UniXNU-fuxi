@@ -104,7 +104,8 @@ constexpr uint64_t kHints = 0x100 /* OptOutBlitClip */ | 0x200 /* LockInScaler *
 constexpr const char *kDictKey = "IOSurfaceAcceleratorCapabilitiesDict";
 constexpr uint32_t kCodeStride = 0x4000, kCoefAt = M2mShaderCount * kCodeStride, kCmdAt = kCoefAt + 0x2000, kBoBytes = kCoefAt + 0x8000, kFilters = 8;
 constexpr uint64_t kSlotBytes = 0x10000000ull;       /* one imported surface's address range */
-constexpr uint64_t kWaitNs = 1000000000ull, kLingerNs = 5000000000ull;
+constexpr uint32_t kSlots = 24;                      /* surfaces that stay mapped: a camera's preview goes through three pools of up to six */
+constexpr uint64_t kWaitNs = 1000000000ull, kLingerNs = 5000000000ull, kKeepNs = 500000000ull;
 constexpr uint32_t kPluginPriorityNormal = 1, kWritersMs = 500;
 
 unsigned gLinger, gMode, gVideoToolbox;
@@ -140,11 +141,15 @@ bool displayTakes(const M2mFormat &to, OSObject *src, OSObject *dst)
 
 /* The service's one GPU connection. Used only by the service's thread. */
 class Gpu {
+public:
+    struct Import {IOMemoryDescriptor *memory; uint64_t handle, iova, used; bool write;};
+private:
     IOUserClient *client_ = nullptr;
+    Import kept_[kSlots] = {};
     IOMemoryMap *map_ = nullptr;
     uint8_t *cpu_ = nullptr;
     uint64_t bo_ = 0, base_ = 0;
-    uint32_t slot_ = 0;
+    uint32_t slots_ = 0;
     IOReturn call(uint32_t method, const void *in, size_t inBytes, void *out, size_t outBytes) {
         IOExternalMethodArguments a{};
         a.version = kIOExternalMethodArgumentsCurrentVersion;
@@ -161,6 +166,7 @@ public:
         if (!native_adreno_open_service_client || !native_adreno_service_import || !native_adreno_service_wait_writers) return kIOReturnUnsupported;
         IOReturn s = native_adreno_open_service_client(&client_);
         if (s || !client_) {client_ = nullptr; return s ? s : kIOReturnNotReady;}
+        for (Import &k : kept_) k = Import{};
         const NativeAdrenoAbiPriority priority{kPluginPriorityNormal, kPluginPriorityNormal};
         NativeAdrenoAbiDeviceInfo info{};
         NativeAdrenoAbiBoAllocReply made{};
@@ -174,6 +180,7 @@ public:
         if (!s) s = call(NativeAdrenoMethodBoAlloc, &alloc, sizeof alloc, &made, sizeof made);
         if (!s) {
             base_ = info.va_start; bo_ = made.handle;
+            slots_ = uint32_t(info.va_size / kSlotBytes - 1 < kSlots ? info.va_size / kSlotBytes - 1 : kSlots);
             const NativeAdrenoAbiBoMap map{bo_, base_, 3, 0, 2, 0};
             NativeAdrenoAbiBoMapReply at{};
             s = call(NativeAdrenoMethodBoMap, &map, sizeof map, &at, sizeof at);
@@ -195,37 +202,69 @@ public:
         if (map_) {map_->release(); map_ = nullptr;}
         cpu_ = nullptr; bo_ = 0;
         if (!client_) return;
-        if (client_->clientClose()) {dead = true; IOLog("[m2m] GPU connection did not close; the scaler stays off until reboot\n"); return;}
+        if (client_->clientClose()) {dead = true;   /* the kept surfaces keep their references with it */
+            IOLog("[m2m] GPU connection did not close; the scaler stays off until reboot\n"); return;}
         client_->release();
         client_ = nullptr;
         dead = false;
+        for (Import &k : kept_) {
+            if (k.memory) k.memory->release();
+            k = Import{};
+        }
     }
-    struct Import {uint64_t handle, iova;};
-    IOReturn import(IOMemoryDescriptor *memory, bool write, Import *out) {
-        *out = Import{};
+    /* The surface's mapping: the one it already has, or a new one in a free slot or the one unused the longest. `other` is in use by the same
+     * transform. A surface mapped for reading is mapped again before it is written. */
+    IOReturn import(IOMemoryDescriptor *memory, bool write, const Import *other, Import **out) {
+        *out = nullptr;
         const uint64_t bytes = memory->getLength();
         if (!bytes || (bytes & 4095) || bytes > kSlotBytes) return kIOReturnUnsupported;
-        IOReturn s = native_adreno_service_import(client_, memory, &out->handle);
-        if (s) return s;
-        out->iova = base_ + (1 + slot_++ % 8) * kSlotBytes;   /* successive imports use different addresses */
-        const NativeAdrenoAbiBoMap map{out->handle, out->iova, write ? 3u : 1u, 0, 2, 0};
-        NativeAdrenoAbiBoMapReply at{};
-        s = call(NativeAdrenoMethodBoMap, &map, sizeof map, &at, sizeof at);
+        Import *in = nullptr;
+        for (uint32_t i = 0; i < slots_ && !in; ++i) if (kept_[i].memory == memory) in = &kept_[i];
+        if (in && write && !in->write && !drop(in)) return kIOReturnBusy;
+        if (!in) {
+            for (uint32_t i = 0; i < slots_; ++i) {
+                Import *k = &kept_[i];
+                if (k != other && (!in || (in->memory && (!k->memory || k->used < in->used)))) in = k;
+            }
+            if (!in || !drop(in)) return kIOReturnBusy;
+        }
+        IOReturn s = kIOReturnSuccess;
+        if (!in->memory) {
+            s = native_adreno_service_import(client_, memory, &in->handle);
+            if (s) return s;
+            memory->retain();
+            in->memory = memory; in->write = write;
+            in->iova = base_ + (1 + uint64_t(in - kept_)) * kSlotBytes;
+            const NativeAdrenoAbiBoMap map{in->handle, in->iova, write ? 3u : 1u, 0, 2, 0};
+            NativeAdrenoAbiBoMapReply at{};
+            s = call(NativeAdrenoMethodBoMap, &map, sizeof map, &at, sizeof at);
+        }
+        in->used = mach_absolute_time();
         /* What another client's GPU work still writes is not there to be read, and must not land on top of this result. */
         IOByteCount run = 0;
         const uint64_t first = s ? 0 : memory->getPhysicalSegment(0, &run, kIOMemoryMapperNone);
         if (!s) s = first ? native_adreno_service_wait_writers(first & ~4095ull, kWritersMs) : kIOReturnVMError;
-        if (s) (void)drop(out);
+        if (s) (void)drop(in);
+        else *out = in;
         return s;
     }
     /* False when the GPU still holds the pages: they stay wired with the connection. */
     bool drop(Import *in) {
-        if (in->handle) {
-            const NativeAdrenoAbiBoFree ask{in->handle};
-            if (call(NativeAdrenoMethodBoFree, &ask, sizeof ask, nullptr, 0)) return false;
-        }
+        if (!in->memory) return true;
+        const NativeAdrenoAbiBoFree ask{in->handle};
+        if (call(NativeAdrenoMethodBoFree, &ask, sizeof ask, nullptr, 0)) return false;
+        in->memory->release();
         *in = Import{};
         return true;
+    }
+    /* Unmaps what no transform used for kKeepNs. True while something is still mapped. */
+    bool trim() {
+        uint64_t keep = 0;
+        nanoseconds_to_absolutetime(kKeepNs, &keep);
+        const uint64_t now = mach_absolute_time();
+        bool left = false;
+        for (Import &k : kept_) if (k.memory && (now - k.used < keep || !drop(&k))) left = true;
+        return left;
     }
     IOReturn run(M2mJob &j, const Import *src, const Import &dst) {
         size_t at = 0;
@@ -489,16 +528,19 @@ void FuxiM2mScaler::work()
 {
     thread_set_thread_name(current_thread(), "m2m-scaler");
     uint64_t usedAt = 0;
+    bool mapped = false;        /* surfaces are mapped: wake to unmap them once nothing uses them */
     for (;;) {
         IOLockLock(lock_);
         const bool keep = idle_ && gLinger && !passed(usedAt, kLingerNs);
         if (!request_ && (!idle_ || keep)) {
-            if (keep) {
+            bool quiet = false;
+            if (keep || mapped) {
                 uint64_t deadline = 0;
                 clock_interval_to_deadline(500, 1000000, &deadline);
-                (void)IOLockSleepDeadline(lock_, &request_, deadline, THREAD_UNINT);
+                quiet = IOLockSleepDeadline(lock_, &request_, deadline, THREAD_UNINT) == THREAD_TIMED_OUT;
             } else IOLockSleep(lock_, &request_, THREAD_UNINT);
             IOLockUnlock(lock_);
+            if (quiet && mapped) mapped = gpu_.trim();
             continue;
         }
         Request *r = request_;
@@ -506,7 +548,7 @@ void FuxiM2mScaler::work()
         const bool closing = !r && idle_;
         idle_ = r ? idle_ : false;
         IOLockUnlock(lock_);
-        if (closing) {gpu_.close(); continue;}
+        if (closing) {gpu_.close(); mapped = false; continue;}
         const uint64_t began = mach_absolute_time();
         r->status = perform(*r);
         usedAt = mach_absolute_time();
@@ -517,6 +559,7 @@ void FuxiM2mScaler::work()
         r->done = true;
         IOLockWakeup(lock_, r, true);
         IOLockUnlock(lock_);
+        mapped = gpu_.trim();
     }
 }
 /* The planes of a surface whose first byte the GPU sees at `gpu`; false when they do not lie inside it. */
@@ -550,18 +593,17 @@ IOReturn FuxiM2mScaler::perform(Request &r)
     if ((src && !describe(r.src, *j.from, src->getLength(), 0, &j.src)) || !describe(r.dst, *j.format, dst->getLength(), 0, &j.dst) || !m2mCheck(j)) return kIOReturnUnsupported;
     IOReturn s = gpu_.open();
     if (s) return s;
-    Gpu::Import from{}, to{};
-    if (src) s = gpu_.import(src, false, &from);
-    if (!s) s = gpu_.import(dst, true, &to);
+    Gpu::Import *from = nullptr, *to = nullptr;
+    if (src) s = gpu_.import(src, src == dst, nullptr, &from);
+    if (!s) s = gpu_.import(dst, true, from, &to);
     if (!s) {
-        for (unsigned p = 0; p < j.format->planes; ++p) {j.src.plane[p].gpu += from.iova; j.dst.plane[p].gpu += to.iova;}
-        s = gpu_.run(j, src ? &from : nullptr, to);
+        for (unsigned p = 0; p < j.format->planes; ++p) {if (from) j.src.plane[p].gpu += from->iova; j.dst.plane[p].gpu += to->iova;}
+        s = gpu_.run(j, from, *to);
         if (!s) (void)native_legacy_surface_device_unlock(r.dst, 0);   /* the end of a device's write: the surface's seed advances */
     }
-    const bool toFreed = gpu_.drop(&to), fromFreed = gpu_.drop(&from), freed = toFreed && fromFreed;
     /* After a failure of the GPU's (a timeout, a lost address space) the connection starts over; its close waits for the work. A surface the GPU
      * may still write keeps its reference for good, which only happens once: the scaler is off from then on. */
-    if (!freed || s == kIOReturnTimeout || s == kIOReturnNotReady || s == kIOReturnAborted) gpu_.close();
+    if (s == kIOReturnTimeout || s == kIOReturnNotReady || s == kIOReturnAborted || s == kIOReturnBusy) gpu_.close();
     if (gpu_.dead) {if (r.src) r.src->retain(); r.dst->retain();}
     return s;
 }

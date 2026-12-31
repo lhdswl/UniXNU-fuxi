@@ -301,3 +301,9 @@ int boot_reset_bootloader(char *text, unsigned cap) {
 void boot_reset_psci_emergency(void) {
     psci(PsciSystemReset, 0);
 }
+
+// The restart after a panic: warm, which keeps DRAM and the ramoops console in it (psci.c psci_sys_reset with REBOOT_WARM), else cold.
+void boot_reset_panic_restart(void) {
+    psci(PsciSystemReset2_64, 0);
+    psci(PsciSystemReset, 0);
+}

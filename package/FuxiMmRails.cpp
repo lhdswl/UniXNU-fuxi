@@ -232,6 +232,43 @@ bool voteIdleLocked(bool idle) {
 uint32_t gIdleRails;    // kern.unixnu_mm_idle
 } // namespace
 
+// clk_alpha_pll_lucid_evo_ops.set_rate (clk-alpha-pll.c __alpha_pll_trion_set_rate) for disp_cc_pll0, whose third is the core clock
+// (dispcc-kalama.c ftbl_disp_cc_mdss_mdp_clk_src). The clock runs on while the PLL slews to the new rate.
+extern "C" int fuxi_mm_display_clock(uint32_t mhz) {
+    if (mhz != 375 && mhz != 514) return -EINVAL;
+    AppsSmmuLock guard;
+    if (!guard.ready() || gIdleRails || !ensureResourcesLocked()) return -EBUSY;
+    // The voltage first: rate_max of 514 MHz is VDD_NOMINAL. mmcx.lvl is fed by mxc.lvl.
+    if (!sendActiveOneLocked(gMm.mxcAddr, gMm.mxcNom) || !sendActiveOneLocked(gMm.mmcxAddr, gMm.mmcxNom)) return -EIO;
+    DisplayClock before = {};
+    if (!readDisplayClock(before) || (before.cfg & 0x71f) != 0x105) return -ENODEV;   // PLL0 divided by 3
+    MmWindow cc = {};
+    if (!mapWindow(cc, 0xaf00000ull, 0xa000)) return -ENOMEM;
+    constexpr uint32_t kMode = 0x0, kL = 0x10, kAlpha = 0x14, kLatch = 1u << 14, kAck = 1u << 13, kLock = 1u << 31;
+    int error = 0;
+    if (!(rd32(cc, kMode) & kLock)) {
+        error = -EIO;
+    } else {
+        const uint32_t vcoKhz = mhz * 3000u, l = vcoKhz / 19200u;
+        const uint32_t alpha = (uint32_t)(((uint64_t)(vcoKhz - l * 19200u) << 16) / 19200u);
+        wr32(cc, kL, (rd32(cc, kL) & 0xffff0000u) | l);
+        wr32(cc, kAlpha, alpha);
+        wr32(cc, kMode, rd32(cc, kMode) | kLatch);
+        IODelay(1);
+        if (!(rd32(cc, kMode) & kAck)) error = -EIO;
+        wr32(cc, kMode, rd32(cc, kMode) & ~kLatch);
+        unsigned tries = 100;
+        while (!(rd32(cc, kMode) & kLock) && tries--) IODelay(1);
+        if (!(rd32(cc, kMode) & kLock)) error = -ETIMEDOUT;
+        IODelay(100);
+    }
+    unmapWindow(cc);
+    DisplayClock after = {};
+    (void)readDisplayClock(after);
+    IOLog("mm_rails: display clock %u -> %u kHz, error %d\n", before.khz, after.khz, error);
+    return error;
+}
+
 extern "C" int fuxi_mm_idle_control(int set, int value) {
     if (!set) return (int)gIdleRails;
     if (value < 0 || value > 1) return -2;
