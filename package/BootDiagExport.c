@@ -270,6 +270,23 @@ static const char d_dpu_autorefresh[] BDE_DC = "1 sends the last frame to the pa
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_dpu_autorefresh, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_dpu_autorefresh, "I", d_dpu_autorefresh);
 static const char d_dpu_tx[] BDE_DC = "Frames sent to the panel";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_dpu_tx, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_dpu_tx, "A", d_dpu_tx);
+extern int armcpu_psci_idle_control(int set, int value) __attribute__((weak_import));
+extern size_t armcpu_psci_idle_text(char *out, size_t size) __attribute__((weak_import));
+static int unixnu_cpu_idle SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &armcpu_psci_idle_control ? unixnu_sleep_int(oidp, req, armcpu_psci_idle_control) : ENOTSUP;
+}
+static int unixnu_cpu_idle_stat SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    char text[768];
+    if (!&armcpu_psci_idle_text) return ENOTSUP;
+    const size_t n = armcpu_psci_idle_text(text, sizeof(text));
+    return n ? SYSCTL_OUT(req, text, n + 1) : ENXIO;
+}
+static const char d_cpu_idle[] BDE_DC = "How idle cores power down (ArmCpuPsciIdle.h armcpu-psci-idle)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_idle, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_cpu_idle, "I", d_cpu_idle);
+static const char d_cpu_idle_stat[] BDE_DC = "Power-downs of each core";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_idle_stat, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_cpu_idle_stat, "A", d_cpu_idle_stat);
 static const char d_mm[] BDE_DC = "Multimedia rails, display core clock and display auto refresh";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_mm, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_mm, "A", d_mm);
 
@@ -361,6 +378,33 @@ static const char d_fuxi_gyro[] BDE_DC = "Gyro stream, requests, camera window r
 SYSCTL_PROC(_hw, OID_AUTO, fuxi_gyro,
             CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
             unixnu_fuxi_gyro, "A", d_fuxi_gyro);
+extern uint32_t qcom_qsh_sensors_status_text(char *out, uint32_t capacity) __attribute__((weak_import));   // QcomQshSensors
+static int unixnu_fuxi_sensors SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&qcom_qsh_sensors_status_text) return ENOTSUP;
+    char out[640];
+    const uint32_t n = qcom_qsh_sensors_status_text(out, sizeof(out));
+    return n ? SYSCTL_OUT(req, out, (size_t)n + 1) : ENOTSUP;
+}
+static const char d_fuxi_sensors[] BDE_DC = "Sensor hub: demand in us / stream / Hz / events of each sensor";
+SYSCTL_PROC(_hw, OID_AUTO, fuxi_sensors,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fuxi_sensors, "A", d_fuxi_sensors);
+extern volatile uint32_t native_xigua_wan[32] __attribute__((weak_import));       // QcomSdx70Baseband
+extern volatile uint32_t native_xigua_wan_irq[4] __attribute__((weak_import));
+static int unixnu_fuxi_wan SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&native_xigua_wan || !&native_xigua_wan_irq) return ENOTSUP;
+    char out[192];
+    const int n = snprintf(out, sizeof(out), "stage=%u error=%u rx_packets=%u rx_buffers=%u tx=%u irq=%u irq_empty=%u attach=%d", native_xigua_wan[1],
+                           native_xigua_wan[2], native_xigua_wan[29], native_xigua_wan[14], native_xigua_wan[16], native_xigua_wan_irq[0],
+                           native_xigua_wan_irq[1], (int)native_xigua_wan_irq[2]);
+    return SYSCTL_OUT(req, out, (size_t)n + 1);
+}
+static const char d_fuxi_wan[] BDE_DC = "Mobile data rings: stage, error, packets and the data engine's interrupts";
+SYSCTL_PROC(_hw, OID_AUTO, fuxi_wan,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fuxi_wan, "A", d_fuxi_wan);
 // Battery, charger DSP and adapter session as ShengBattery.cpp last read them; the read itself touches no hardware.
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_charger_stats[16] __attribute__((weak_import));

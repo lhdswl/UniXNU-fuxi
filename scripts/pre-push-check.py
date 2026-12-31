@@ -171,7 +171,7 @@ def check_configs():
         raise CheckFailure('BootWatchdogPolicy.c must not set vsync-fixed=0 (must default to vsync-fixed=1)')
     for required_builtin in ('acm_fastsim=1', 'exec-env=iconservicesagent:CI_ENABLE_MPS=0', 'ci-mps=0', 'no-lc=1',
                              'gpu-owned-coherent=1', 'log=1', 'vsync-fixed=1', 'wifi-aspm=1',
-                             'native-ufs-ah8=15', 'armcpu-psci-idle=2', 'armcpu-edge=1',
+                             'native-ufs-ah8=15', 'native-ufs-part=unixnu', 'armcpu-psci-idle=5', 'armcpu-edge=1',
                              'lite=0'):
         if required_builtin not in joined_policy:
             raise CheckFailure(f'BootWatchdogPolicy.c missing built-in switch: {required_builtin}')

@@ -25,11 +25,11 @@ on:
       unixnu_ref:
         description: "UniXNU core ref (empty: match this branch if it exists on UniXNU/UniXNU, else main)"
         type: string
-        default: ""
+        default: "night/integration"
       nativemetal_ref:
         description: "UniXNU/NativeMetal ref (empty: match this branch if it exists on UniXNU/NativeMetal, else main)"
         type: string
-        default: ""
+        default: "night/integration"
       init_data:
         description: "Create a NEW installation Data seed if no saved seed exists"
         type: boolean
