@@ -377,7 +377,7 @@ jobs:
         if: runner.environment != 'self-hosted'
         with:
           path: UniXNU/.cache/apple-auth-deps
-          key: fuxi-apple-auth-deps-v2-${{ hashFiles('device/drivers/AppleAuthStore/anisetted/apple-auth-store-v1-md.patch', 'device/drivers/AppleAuthStore/scripts/build-anisetted.py', 'device/drivers/AppleAuthStore/sapd/scripts/build-sapd.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-fp-engines.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-aoskit.py') }}
+          key: fuxi-apple-auth-deps-v2-${{ hashFiles('device/drivers/AppleAuthStore/anisetted/apple-auth-store-v1-md.patch', 'device/drivers/AppleAuthStore/scripts/build-anisetted.py', 'device/drivers/AppleAuthStore/nacd/scripts/build-nacd.py', 'device/drivers/AppleAuthStore/sapd/scripts/build-sapd.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-fp-engines.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-aoskit.py') }}
           restore-keys: |
             fuxi-apple-auth-deps-v2-
             fuxi-apple-auth-deps-v1-
@@ -505,6 +505,7 @@ jobs:
           UNIXNU_UNIQUE_CHIP_ID: ${{ steps.seed-key.outputs.seed }}
           UNIXNU_DATA_GIB: ${{ inputs.data_size_gib }}
           UNIXNU_IOS_AIR_CACHE: ${{ inputs.ios_air_cache && '1' || '0' }}
+          UNIXNU_SSH_PUBKEY: ${{ secrets.UNIXNU_SSH_PUBKEY }}
           GITHUB_TOKEN: ${{ github.token }}
           INIT_DATA: ${{ inputs.init_data }}
           RAM_TARGET: ${{ inputs.ram }}
@@ -601,7 +602,7 @@ jobs:
         if: always() && runner.environment != 'self-hosted' && steps.apple-auth-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.apple_auth == 'true'
         with:
           path: UniXNU/.cache/apple-auth-deps
-          key: fuxi-apple-auth-deps-v2-${{ hashFiles('device/drivers/AppleAuthStore/anisetted/apple-auth-store-v1-md.patch', 'device/drivers/AppleAuthStore/scripts/build-anisetted.py', 'device/drivers/AppleAuthStore/sapd/scripts/build-sapd.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-fp-engines.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-aoskit.py') }}
+          key: fuxi-apple-auth-deps-v2-${{ hashFiles('device/drivers/AppleAuthStore/anisetted/apple-auth-store-v1-md.patch', 'device/drivers/AppleAuthStore/scripts/build-anisetted.py', 'device/drivers/AppleAuthStore/nacd/scripts/build-nacd.py', 'device/drivers/AppleAuthStore/sapd/scripts/build-sapd.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-fp-engines.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-aoskit.py') }}
 
       - uses: actions/cache/save@v4
         if: always() && runner.environment != 'self-hosted' && steps.runtime-deps-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.runtime_deps == 'true'

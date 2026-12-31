@@ -748,12 +748,13 @@ void governorThread(void *, wait_result_t) {
                 fuxi_ddr_hot_update(&ddrHotSt, tsnap.sample_count, tsnap.mem_mc, kLutEntries);
             }
         }
+        const unsigned skinMode = __atomic_load_n(&gSkinLimit, __ATOMIC_ACQUIRE);
         const int32_t rawSkinMc = haveTsnap ? tsnap.skin_mc : kThermalNone;
-        const int32_t skinMc = gSkinLimit ? rawSkinMc : kThermalNone;
+        const int32_t skinMc = skinMode ? rawSkinMc : kThermalNone;
         uint32_t skinKHz[3] = {};
         const bool cameraOn = &fuxi_mm_rail_clients_mask && (fuxi_mm_rail_clients_mask() & 1u);   // FUXI_MM_CLIENT_CAMERA
         const unsigned skinScene = cameraOn ? FUXI_SCENE_CAMERA
-            : (gSkinLimit == 2u || powerMode == SHENG_PM_HIGH_POWER) ? FUXI_SCENE_PERFORMANCE
+            : (skinMode == 2u || powerMode == SHENG_PM_HIGH_POWER) ? FUXI_SCENE_PERFORMANCE
             : FUXI_SCENE_NORMAL;
         fuxi_skin_update(&skinSt, skinMc, skinScene, skinKHz);
         if (touching && powerMode != SHENG_PM_LOW_POWER) fuxi_scroll_raise(skinMc, skinKHz);
@@ -1025,6 +1026,15 @@ extern "C" int sheng_cpufreq_floor_control(int set, int value) {
     return 0;
 }
 
+// Case temperature CPU limit mode (0 off, 1 normal 25 C, 2 performance 39 C).
+extern "C" int sheng_cpufreq_skin_control(int set, int value) {
+    if (gMode < 4) return -1;
+    if (!set) return (int)__atomic_load_n(&gSkinLimit, __ATOMIC_ACQUIRE);
+    if (value < 0 || value > 2) return -2;
+    __atomic_store_n(&gSkinLimit, (unsigned)value, __ATOMIC_RELEASE);
+    return 0;
+}
+
 // Per domain since the last read: mean frequency, share of time busy (per mille), mean frequency while busy.
 extern "C" int sheng_cpufreq_clocks_text(char *out, size_t capacity, int clear) {
     int at = 0;
@@ -1051,7 +1061,7 @@ extern "C" void sheng_cpufreq_probe(void) {
     gFloorKHz = minMHz * 1000;
     gBoostEnabled = (boostEn != 0);
     gMemBcmEnabled = (memBcmEn != 0);
-    gSkinLimit = skinLimit > 2u ? 2u : skinLimit;
+    __atomic_store_n(&gSkinLimit, skinLimit > 2u ? 2u : skinLimit, __ATOMIC_RELEASE);
     if (gLock) return;
     fuxi_icc_start();
     if (!mode) return;

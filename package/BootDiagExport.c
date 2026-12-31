@@ -571,6 +571,7 @@ static int unixnu_timed_present SYSCTL_HANDLER_ARGS {
 static const char d_timed_present[] BDE_DC = "Swaps wait for the display time the compositor asked for (boot argument gop-timed-present)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_timed_present, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_timed_present, "I", d_timed_present);
 extern int sheng_cpufreq_floor_control(int set, int value) __attribute__((weak_import));
+extern int sheng_cpufreq_skin_control(int set, int value) __attribute__((weak_import));
 extern int sheng_cpufreq_clocks_text(char *out, size_t capacity, int clear) __attribute__((weak_import));
 static int unixnu_cpu_floor SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
@@ -578,6 +579,12 @@ static int unixnu_cpu_floor SYSCTL_HANDLER_ARGS {
 }
 static const char d_cpu_floor[] BDE_DC = "Lowest CPU frequency in MHz held for a measurement (0 governor)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_floor, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_cpu_floor, "I", d_cpu_floor);
+static int unixnu_cpu_skin SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &sheng_cpufreq_skin_control ? unixnu_sleep_int(oidp, req, sheng_cpufreq_skin_control) : ENOTSUP;
+}
+static const char d_cpu_skin[] BDE_DC = "Case temperature CPU limit mode (0 off, 1 normal 25 C, 2 performance 39 C)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_skin, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_cpu_skin, "I", d_cpu_skin);
 static int unixnu_cpu_clocks SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     if (!&sheng_cpufreq_clocks_text) return ENOTSUP;
