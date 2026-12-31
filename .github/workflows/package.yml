@@ -587,7 +587,13 @@ jobs:
           {
             [ -f "device/.cache/firmware/fuxi/a740_zap.mbn" ] && [ -f "device/.cache/firmware/fuxi/CAMERA_ICP.mbn" ] && [ -f "device/.cache/firmware/fuxi/cs35l41/cs35l41-dsp1-spk-prot.wmfw" ] && echo "firmware=true" || echo "firmware=false"
             [ -f "UniXNU/.cache/apple-auth-deps/libmbedcrypto.a" ] && [ -f "UniXNU/.cache/apple-auth-deps/unicorn-ios/libunicorn_all.a" ] && [ -f "UniXNU/.cache/apple-auth-deps/fp-engines/libstoreapi.so" ] && echo "apple_auth=true" || echo "apple_auth=false"
-            [ -f "$WORK_DIR/tree/build/mesa-tu-ios27/build.ninja" ] && [ -f "$WORK_DIR/tree/build/mesa-tu-ios27.cross" ] && echo "runtime_deps=true" || echo "runtime_deps=false"
+            if ( [ -f "$WORK_DIR/tree/build/mesa-tu-ios27/build.ninja" ] && [ -f "$WORK_DIR/tree/build/mesa-tu-ios27.cross" ] ) || \
+               ( [ -d "NativeMetal/target" ] && [ -d "$WORK_DIR/tree/build/native-metal-plugin-ios27/NativeAdrenoMetal.bundle" ] && \
+                 ls "$WORK_DIR/tree/build/native-metal-air-seed-ios27"/air-cache-*.tar.gz >/dev/null 2>&1 ); then
+              echo "runtime_deps=true"
+            else
+              echo "runtime_deps=false"
+            fi
             [ -f "$WORK_DIR/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json" ] && echo "xnu=true" || echo "xnu=false"
             [ -f "uefi-fuxi/Build/fuxiPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd" ] && echo "uefi=true" || echo "uefi=false"
           } >> "$GITHUB_OUTPUT"
