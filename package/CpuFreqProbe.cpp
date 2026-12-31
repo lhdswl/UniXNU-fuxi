@@ -23,7 +23,8 @@
 // apart count as frames for 300 ms, in place of the stock related thread group. The XNU CPU numbers follow the DTS cpu order: cpus
 // 0-2 are the A510 cores (domain 0, the E cluster), cpus 3-6 the A715/A710 cores (domain 1), cpu 7 the X3 (domain 2).
 // `cpufreq-min=<MHz>` raises every domain's minimum, `cpufreq-boost=1` adds the one-core boost frequency, `cpufreq-skin=1` applies the
-// stock limits by case temperature, `cpufreq-mem-bcm=0` turns the LLCC and DDR votes off.
+// stock normal limits by case temperature (`cpufreq-skin=2` selects the stock performance curve, uncapped below 39 C),
+// `cpufreq-mem-bcm=0` turns the LLCC and DDR votes off.
 // Throttle count: in a window where a domain's busiest CPU was at least half busy, its domain state (the frequency the hardware
 // runs, which also drops while the whole cluster idles) under 80 % of the vote counts as a throttled window, with the lowest seen.
 // Ramp count: over the last 10 s, per domain, the windows whose busiest CPU was at least 90 % busy (such a cluster is rarely all
@@ -285,7 +286,7 @@ uint64_t gClockSum[3][4];    // since the last read: us, us x MHz, busy us, busy
 uint32_t gLastAwdlPanelOff = 0u;
 bool gBoostEnabled;
 bool gMemBcmEnabled = true;
-bool gSkinLimit = true;
+unsigned gSkinLimit = 0;
 uint32_t gAppliedRecMask = kAllCpus;
 volatile uint32_t gWakeBoostSeq = 0;   // display-on events
 constexpr int32_t kThermalNone = THERMAL_NONE;
@@ -747,11 +748,14 @@ void governorThread(void *, wait_result_t) {
                 fuxi_ddr_hot_update(&ddrHotSt, tsnap.sample_count, tsnap.mem_mc, kLutEntries);
             }
         }
-        const int32_t skinMc = gSkinLimit && haveTsnap ? tsnap.skin_mc : kThermalNone;
+        const int32_t rawSkinMc = haveTsnap ? tsnap.skin_mc : kThermalNone;
+        const int32_t skinMc = gSkinLimit ? rawSkinMc : kThermalNone;
         uint32_t skinKHz[3] = {};
         const bool cameraOn = &fuxi_mm_rail_clients_mask && (fuxi_mm_rail_clients_mask() & 1u);   // FUXI_MM_CLIENT_CAMERA
-        fuxi_skin_update(&skinSt, skinMc, cameraOn ? FUXI_SCENE_CAMERA : powerMode == SHENG_PM_HIGH_POWER ? FUXI_SCENE_PERFORMANCE :
-                         FUXI_SCENE_NORMAL, skinKHz);
+        const unsigned skinScene = cameraOn ? FUXI_SCENE_CAMERA
+            : (gSkinLimit == 2u || powerMode == SHENG_PM_HIGH_POWER) ? FUXI_SCENE_PERFORMANCE
+            : FUXI_SCENE_NORMAL;
+        fuxi_skin_update(&skinSt, skinMc, skinScene, skinKHz);
         if (touching && powerMode != SHENG_PM_LOW_POWER) fuxi_scroll_raise(skinMc, skinKHz);
         const uint32_t heatMask = kAllCpus & ~(heatPaused | (skinSt.ccc ? (uint32_t)FUXI_SKIN_CCC_CPUS : 0u) |
             (haveTsnap && tsnap.xo_tier ? (uint32_t)FUXI_XO_PAUSE_CPUS : 0u));
@@ -826,7 +830,7 @@ void governorThread(void *, wait_result_t) {
         }
         snapshotL3();
         snapshotMemBcm();
-        gSnapshot.skinMc = skinMc;
+        gSnapshot.skinMc = rawSkinMc;
         for (unsigned d = 0; d < 3; ++d) gSnapshot.skinKHz[d] = skinKHz[d];
         gSnapshot.ddrHotSteps = ddrHotSt.steps;
         gSnapshot.heatPaused = kAllCpus & ~heatMask;
@@ -1047,7 +1051,7 @@ extern "C" void sheng_cpufreq_probe(void) {
     gFloorKHz = minMHz * 1000;
     gBoostEnabled = (boostEn != 0);
     gMemBcmEnabled = (memBcmEn != 0);
-    gSkinLimit = (skinLimit != 0);
+    gSkinLimit = skinLimit > 2u ? 2u : skinLimit;
     if (gLock) return;
     fuxi_icc_start();
     if (!mode) return;

@@ -63,6 +63,7 @@ static const char lite_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
 // disable-jobs: siriactionsd starts the Shortcuts index (BackgroundShortcutRunner), about 4 cores for 9 minutes after a boot;
 // modelcatalogd serves Apple Intelligence models; mediaanalysisd and photoanalysisd analyse the photo library while it charges,
 // about 2.5 cores. enable-jobs= brings any of them back.
+// disable-execs: WeatherPoster triggers a silent hard lockup without a panic on both 1080x2400 and 1206x2622 renders.
 // NOTE: vmm-hide is intentionally NOT set here because fuxi-vmm-present-proc-filter.patch defines
 // the complete 47-process iOS 27 native_vmm_hide_default[] (including Weather/WeatherWidget,
 // corebrightnessd, ControlCenter, wifip2pd, sharingd, rapportd, backboardd, CommCenter*, AppStore,
@@ -71,7 +72,7 @@ char PE_builtin_boot_args[] =
     "owner-staged-apps=1 owner-dataprotect=1 uefi-watchdog=0 log=1 "
     "sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040 "
     "timebase-user=1 cs-lazy=1 boot-payload-release=1 "
-    "thermal=1 thermal-ms=100 cpufreq-boost=1 gpu-pool=0 "
+    "thermal=1 thermal-ms=100 cpufreq-boost=1 cpufreq-skin=2 battery-thermal-bypass=1 gpu-pool=0 "
     "vsync-fixed=1 kernel_stack_pages=2 acm_fastsim=1 "
     "wifi-aspm=1 native-ufs-ah8=15 native-ufs-part=unixnu armcpu-psci-idle=5 armcpu-edge=1 armcpu-spi-mask=7 "
     "exec-env=iconservicesagent:CI_ENABLE_MPS=0 ci-mps=0 "
@@ -80,7 +81,8 @@ char PE_builtin_boot_args[] =
     "ios-auth-compat=1 ios-store-compat=1 unixnu-fp-pager=1 thid_should_crash=0 "
     "m2m=1 m2m-vt=1 cam-jpeg=1 mi-pps=1 "
     "disable-jobs=com.apple.ReportMemoryException,com.apple.siriactionsd,com.apple.modelcatalogd,"
-    "com.apple.mediaanalysisd,com.apple.photoanalysisd"
+    "com.apple.mediaanalysisd,com.apple.photoanalysisd "
+    "disable-execs=WeatherPoster"
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     " gop-timed-present=1 platform-sleep=1 thermal-level=1 board-clock=7"
 #endif
