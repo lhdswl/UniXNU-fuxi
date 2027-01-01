@@ -21,6 +21,11 @@ extern bool fuxi_board_clock_monotonic_active(void) __attribute__((weak_import))
 extern int fuxi_board_clock_monotonic_usecs(uint64_t sample[2]) __attribute__((weak_import));
 extern int boot_reset_bootloader(char *text, unsigned cap) __attribute__((weak_import));
 extern int boot_reset_mark_bootloader(char *text, unsigned cap) __attribute__((weak_import));
+extern int32_t qcom_dsi_backlight_set_lhbm(uint32_t mode) __attribute__((weak_import));
+extern uint32_t qcom_dsi_backlight_get_lhbm(void) __attribute__((weak_import));
+extern int fuxi_fp_run_probe(void) __attribute__((weak_import));
+extern size_t fuxi_fp_format_status(char *buf, size_t cap) __attribute__((weak_import));
+extern int fuxi_fp_publish_mesa_dt(void) __attribute__((weak_import));
 extern int fuxi_sleep_auto_control(int set, int value) __attribute__((weak_import));
 extern int fuxi_sleep_after_control(int set, int value) __attribute__((weak_import));
 extern int fuxi_sleep_test_control(int set, int value) __attribute__((weak_import));
@@ -320,6 +325,72 @@ SYSCTL_PROC(_hw, OID_AUTO, unixnu_reboot_bootloader,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             unixnu_reboot_bootloader, "I", d_reboot_bootloader);
 
+static int unixnu_fod_lhbm SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    int val = (&qcom_dsi_backlight_get_lhbm) ? (int)qcom_dsi_backlight_get_lhbm() : 0;
+    const int error = sysctl_handle_int(oidp, &val, 0, req);
+    if (error || !req->newptr) return error;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    if (val < 0 || val > 3) return EINVAL;
+    if (!&qcom_dsi_backlight_set_lhbm) return ENOTSUP;
+    const int32_t rc = qcom_dsi_backlight_set_lhbm((uint32_t)val);
+    return rc == 0 ? 0 : EIO;
+}
+
+static const char d_fod_lhbm[] BDE_DC =
+    "Samsung E6 optical FOD LHBM spotlight (0=off, 1=white-1000nit, 2=green-500nit, 3=hbm-fod)";
+SYSCTL_PROC(_hw, OID_AUTO, unixnu_fod_lhbm,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fod_lhbm, "I", d_fod_lhbm);
+
+static int unixnu_fp_probe SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    int val = 0;
+    const int error = sysctl_handle_int(oidp, &val, 0, req);
+    if (error || !req->newptr) return error;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    if (val == 1) {
+        if (!&fuxi_fp_run_probe) return ENOTSUP;
+        return fuxi_fp_run_probe();
+    }
+    if (val == 2) {
+        if (!&fuxi_fp_publish_mesa_dt) return ENOTSUP;
+        return fuxi_fp_publish_mesa_dt();
+    }
+    return EINVAL;
+}
+
+static const char d_fp_probe[] BDE_DC =
+    "Optical fingerprint bring-up probe (write 1=run QTEE+gffuxi+km64 probe, 2=publish /arm-io/mesa)";
+SYSCTL_PROC(_hw, OID_AUTO, unixnu_fp_probe,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fp_probe, "I", d_fp_probe);
+
+static int unixnu_fp_status SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    char out[384];
+    out[0] = '\0';
+    if (&fuxi_fp_format_status) {
+        (void)fuxi_fp_format_status(out, sizeof(out));
+    } else {
+        strlcpy(out, "unavailable", sizeof(out));
+    }
+    const size_t olen = strlen(out) + 1;
+    if (!req->oldptr) {
+        req->oldidx = olen;
+        return 0;
+    }
+    const size_t copy = olen < req->oldlen ? olen : req->oldlen;
+    return SYSCTL_OUT(req, out, copy);
+}
+
+static const char d_fp_status[] BDE_DC =
+    "Xiaomi 13 Goodix optical fingerprint + SM8550 QTEE status";
+SYSCTL_PROC(_hw, OID_AUTO, unixnu_fp_status,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fp_status, "A", d_fp_status);
 // hw.fuxi_video: VideoToolbox's paravirtualized codecs since the boot (QcomIris kernel/VtHost.cpp) and the VPU (VideoProbe.cpp), read
 // only. Two readings a known time apart give the frames a second decoded and encoded.
 extern volatile uint32_t vt_host_sessions __attribute__((weak_import)), vt_host_frames_in __attribute__((weak_import)),
@@ -425,7 +496,7 @@ static int unixnu_charger_diag SYSCTL_HANDLER_ARGS {
         "session: state=%d attach=%d result=%d last=%d gauge=%d adapter=%d pending=%x reads=%d writes=%d errors=%d timeouts=%d retries=%d host=%d valid=%x\n"
         "adapter: svid=%x pdo2=%08x id=%08x apdo=%d watts=%d fast=%d pps_ptf=%d version=%x mv=%d temp=%d pd_state=%d uvdm=%d verify=%d\n"
         "pump: ok=%d ibus=%d vbus=%d vbat=%d fg_fast=%d\n"
-        "thermal: flags=%x shell=%d quiet=%d cpu=%d pa0=%d chg0=%d usb=%d level=%d/%d wireless=%d/%d sets=%d res=%d/%d faults=%d ticks=%d\n";
+        "thermal: flags=%x shell=%d quiet=%d cpu=%d pa0=%d chg0=%d usb=%d lvlpack=%x fcc=%d/%d sets=%d/%d res=%d/%d faults=%d ticks=%d\n";
     const int n = snprintf(text, sizeof text, kFormat,
         b[1], b[2], b[3], b[4], b[5], b[11], b[12], b[13],
         c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], c[12], c[13],
