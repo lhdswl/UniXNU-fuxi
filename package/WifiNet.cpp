@@ -2314,6 +2314,9 @@ static void wifiDisplayPowerAsync(thread_call_param_t, thread_call_param_t) {
   wifiDisplayPowerApply(__atomic_load_n(&gDisplayPowerWant, __ATOMIC_ACQUIRE) != 0u);
 }
 
+// Wi-Fi across a system sleep, kern.unixnu_wifi_sleep_off: 0 associated and idle, 1 radio off, 2 also MHI M3.
+extern "C" { volatile uint32_t sheng_wifi_sleep_off_enabled; }
+
 // Called once the module has a station interface and a hardware address.
 extern "C" void sheng_wifi_net_start(const uint8_t mac[6]) {
   if (gIf) return;
@@ -2346,6 +2349,7 @@ extern "C" void sheng_wifi_net_start(const uint8_t mac[6]) {
     }
   }
   { uint32_t diagnostics = 0; PE_parse_boot_argn("log-wifi", &diagnostics, sizeof diagnostics); gRxProfile = diagnostics != 0; }
+  { uint32_t sleepOff = 0; if (PE_parse_boot_argn("wifi-sleep-off", &sleepOff, sizeof sleepOff) && sleepOff <= 2u) __atomic_store_n(&sheng_wifi_sleep_off_enabled, sleepOff, __ATOMIC_RELEASE); }
 #if SHENG_WIFI_ETHERNET
   (void)if_event_stub;
   // ShengEthernet starts with the late probes, long before the module's firmware is up; it is waited for a little all the same.
@@ -2411,8 +2415,6 @@ extern "C" void fuxi_wifi_display_power(bool on) {
     wifiDisplayPowerApply(on);
   }
 }
-// Wi-Fi across a system sleep, kern.unixnu_wifi_sleep_off: 0 associated and idle, 1 radio off, 2 also MHI M3.
-extern "C" { volatile uint32_t sheng_wifi_sleep_off_enabled; }
 extern "C" void sheng_wifi_sleep_radio(int sleeping) {
   const bool on = !sleeping;
   const uint32_t level = __atomic_load_n(&sheng_wifi_sleep_off_enabled, __ATOMIC_ACQUIRE);
@@ -2431,5 +2433,9 @@ extern "C" void sheng_wifi_sleep_radio(int sleeping) {
   const bool panel = on && (!&native_legacy_panel_off || __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) == 0u);
   __atomic_store_n(&gDisplayAsleep, panel ? 0u : 1u, __ATOMIC_RELEASE);
   __atomic_store_n(&gDisplayPowerWant, panel ? 1u : 0u, __ATOMIC_RELEASE);
-  wifiDisplayPowerApply(panel);
+  if (thread_call_t call = __atomic_load_n(&gDisplayPowerCall, __ATOMIC_ACQUIRE)) {
+    thread_call_enter(call);
+  } else {
+    wifiDisplayPowerApply(panel);
+  }
 }

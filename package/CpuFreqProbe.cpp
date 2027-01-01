@@ -290,7 +290,8 @@ bool gBoostEnabled;
 bool gMemBcmEnabled = true;
 unsigned gSkinLimit = 0;
 uint32_t gAppliedRecMask = kAllCpus;
-volatile uint32_t gWakeBoostSeq = 0;   // display-on events
+volatile uint32_t gWakeBoostSeq = 0;   // display-on and user S3 wake events
+volatile uint32_t gWakeCancelSeq = 0;  // display-off / sleep quiesce cancels wake boost
 constexpr int32_t kThermalNone = THERMAL_NONE;
 
 // The LLCC and DDR clients of the memory latency tables (kalama.dtsi llcc_dcvs_sp and ddr_dcvs_sp: MASTER_APPSS_PROC to SLAVE_LLCC
@@ -629,6 +630,7 @@ void governorThread(void *, wait_result_t) {
     fuxi_ddr_hot_state ddrHotSt = {};
     uint32_t heatPaused = 0, curRecMask = kAllCpus;
     uint32_t wakeSeq = __atomic_load_n(&gWakeBoostSeq, __ATOMIC_ACQUIRE);
+    uint32_t wakeCancelSeq = __atomic_load_n(&gWakeCancelSeq, __ATOMIC_ACQUIRE);
     for (;;) {
         if (&sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) {
             if (!wasSleeping) {
@@ -636,7 +638,14 @@ void governorThread(void *, wait_result_t) {
                 curRecMask = __atomic_load_n(&gAppliedRecMask, __ATOMIC_ACQUIRE);
                 wasSleeping = true;
             }
-            IOSleep(50);
+            const uint32_t seenWake = __atomic_load_n(&gGovWakeSeq, __ATOMIC_ACQUIRE);
+            assert_wait_timeout((event_t)&gGovWakeSeq, THREAD_UNINT, 50u, kMillisecondScale);
+            if (__atomic_load_n(&gGovWakeSeq, __ATOMIC_ACQUIRE) != seenWake ||
+                !__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) {
+                clear_wait(current_thread(), THREAD_AWAKENED);
+            } else {
+                thread_block(THREAD_CONTINUE_NULL);
+            }
             continue;
         }
         if (wasSleeping) {
@@ -655,26 +664,38 @@ void governorThread(void *, wait_result_t) {
         }
         const sheng_cpufreq_policy prePolicy = currentPolicy();
         const uint32_t sleepMs = active ? prePolicy.poll_active_ms : prePolicy.poll_idle_ms;
-        if (!readPanelOff() && !active) {
+        const bool wakePending = __atomic_load_n(&gWakeBoostSeq, __ATOMIC_ACQUIRE) != wakeSeq;
+        if (!wakePending) {
+            const bool wantInput = !readPanelOff() && !active;
             const uint32_t seenWake = __atomic_load_n(&gGovWakeSeq, __ATOMIC_ACQUIRE);
-            __atomic_store_n(&gGovWantInputWake, 1u, __ATOMIC_SEQ_CST);
-            if (hidActivity() != hidCount) {
-                __atomic_store_n(&gGovWantInputWake, 0u, __ATOMIC_RELEASE);
+            if (wantInput) __atomic_store_n(&gGovWantInputWake, 1u, __ATOMIC_SEQ_CST);
+            if ((wantInput && hidActivity() != hidCount) ||
+                __atomic_load_n(&gWakeBoostSeq, __ATOMIC_ACQUIRE) != wakeSeq) {
+                if (wantInput) __atomic_store_n(&gGovWantInputWake, 0u, __ATOMIC_RELEASE);
             } else {
                 assert_wait_timeout((event_t)&gGovWakeSeq, THREAD_UNINT, sleepMs, kMillisecondScale);
-                if (__atomic_load_n(&gGovWakeSeq, __ATOMIC_ACQUIRE) != seenWake || hidActivity() != hidCount) {
+                if (__atomic_load_n(&gGovWakeSeq, __ATOMIC_ACQUIRE) != seenWake ||
+                    __atomic_load_n(&gWakeBoostSeq, __ATOMIC_ACQUIRE) != wakeSeq ||
+                    (wantInput && hidActivity() != hidCount) ||
+                    (&sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE))) {
                     clear_wait(current_thread(), THREAD_AWAKENED);
                 } else {
                     thread_block(THREAD_CONTINUE_NULL);
                 }
-                __atomic_store_n(&gGovWantInputWake, 0u, __ATOMIC_RELEASE);
+                if (wantInput) __atomic_store_n(&gGovWantInputWake, 0u, __ATOMIC_RELEASE);
             }
-        } else {
-            IOSleep(sleepMs);
         }
-        const uint64_t t = mach_absolute_time(), dt = t - lastT;
+        const uint64_t t = mach_absolute_time(), rawDt = t - lastT;
         lastT = t;
-        if (!dt) continue;
+        const uint32_t nowCancel = __atomic_load_n(&gWakeCancelSeq, __ATOMIC_ACQUIRE);
+        if (nowCancel != wakeCancelSeq) {
+            wakeCancelSeq = nowCancel;
+            wakeEnd = 0;
+        }
+        const uint32_t nowWake = __atomic_load_n(&gWakeBoostSeq, __ATOMIC_ACQUIRE);
+        const bool newWake = nowWake != wakeSeq;
+        if (!rawDt && !newWake) continue;
+        const uint64_t dt = rawDt ? rawDt : 1ull;
         uint64_t nowNs = 0, ns = 0;
         absolutetime_to_nanoseconds(t, &nowNs);
         absolutetime_to_nanoseconds(dt, &ns);
@@ -693,8 +714,7 @@ void governorThread(void *, wait_result_t) {
                 scrollEnd = t + scrollAbs;
             }
         }
-        const uint32_t nowWake = __atomic_load_n(&gWakeBoostSeq, __ATOMIC_ACQUIRE);
-        if (nowWake != wakeSeq) {
+        if (newWake) {
             wakeSeq = nowWake;
             wakeEnd = t + wakeAbs;
         }
@@ -710,7 +730,9 @@ void governorThread(void *, wait_result_t) {
                 haveSubmit = true;
             }
         }
-        const bool framing = !panelOff && t < frameEnd, touching = !panelOff && t < touchEnd, waking = !panelOff && t < wakeEnd;
+        // Wake boost applies immediately while the panel is still turning on (native_legacy_panel_off clears at the end of wake)
+        // and is cancelled by display-off / sleep quiesce via gWakeCancelSeq.
+        const bool framing = !panelOff && t < frameEnd, touching = !panelOff && t < touchEnd, waking = t < wakeEnd;
         if (framing) native_cpufreq_frame[1] = native_cpufreq_frame[1] + 1;
         scrolling = touching || (scrolling && framing && t < scrollEnd && __atomic_load_n(&gScrollHint, __ATOMIC_RELAXED));
         if (&sheng_walt_prime_up && &sheng_walt_prime_down) {
@@ -863,9 +885,10 @@ void governorThread(void *, wait_result_t) {
         fuxi_icc_retry();
         if (gMemVote.ddr) {
             lockMemBcm();
-            // With the panel off the lowest rows are dropped to no vote, as the stock kernel's sleep set does (dcvs_fp.c).
-            uint32_t ddr = panelOff && memWant.ddr_khz <= FUXI_DDR_MIN_KHZ ? 0u : memWant.ddr_khz;
-            const uint32_t llcc = panelOff && memWant.llcc_khz <= FUXI_LLCC_MIN_KHZ ? 0u : memWant.llcc_khz;
+            // With the panel off (and not in an active wake boost) drop the lowest rows to no vote, as the stock kernel's sleep set does (dcvs_fp.c).
+            const bool dropMinMem = panelOff && !waking;
+            uint32_t ddr = dropMinMem && memWant.ddr_khz <= FUXI_DDR_MIN_KHZ ? 0u : memWant.ddr_khz;
+            const uint32_t llcc = dropMinMem && memWant.llcc_khz <= FUXI_LLCC_MIN_KHZ ? 0u : memWant.llcc_khz;
             if (ddrHotSt.hot && ddr < FUXI_DDR_HOT_KHZ) ddr = FUXI_DDR_HOT_KHZ;
             const uint32_t ddrUp = ddr > gMemVote.ddrKHz ? ddr : gMemVote.ddrKHz;
             const uint32_t llccUp = llcc > gMemVote.llccKHz ? llcc : gMemVote.llccKHz;
@@ -1012,9 +1035,11 @@ extern "C" void fuxi_cpufreq_display_power(bool on) {
     __atomic_store_n(&gDisplayPowered, on, __ATOMIC_RELEASE);
     if (on) {
         __atomic_fetch_add(&gWakeBoostSeq, 1u, __ATOMIC_RELEASE);
-        __atomic_fetch_add(&gGovWakeSeq, 1u, __ATOMIC_RELEASE);
-        thread_wakeup((event_t)&gGovWakeSeq);
+    } else {
+        __atomic_fetch_add(&gWakeCancelSeq, 1u, __ATOMIC_RELEASE);
     }
+    __atomic_fetch_add(&gGovWakeSeq, 1u, __ATOMIC_RELEASE);
+    thread_wakeup((event_t)&gGovWakeSeq);
 }
 
 extern "C" void fuxi_cpufreq_wake(void) {
@@ -1026,7 +1051,16 @@ extern "C" void fuxi_cpufreq_wake(void) {
 }
 
 extern "C" void sheng_cpufreq_sleep_quiesce(void) {
+    __atomic_fetch_add(&gWakeCancelSeq, 1u, __ATOMIC_RELEASE);
     quiesceForSleep();
+}
+
+extern "C" void sheng_cpufreq_sleep_resume(int userWake) {
+    if (userWake) {
+        __atomic_fetch_add(&gWakeBoostSeq, 1u, __ATOMIC_RELEASE);
+    }
+    __atomic_fetch_add(&gGovWakeSeq, 1u, __ATOMIC_RELEASE);
+    thread_wakeup((event_t)&gGovWakeSeq);
 }
 
 // Whether a touch starts the stock scroll hint (1) or only raises the minimums for FUXI_TOUCH_BOOST_MS (0, for a comparison).

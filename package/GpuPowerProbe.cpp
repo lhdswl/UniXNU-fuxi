@@ -2941,6 +2941,8 @@ extern "C" void fuxi_gpu_display_power(bool on) {
     __atomic_store_n(&gGpuDispPowerWant, on ? 1u : 0u, __ATOMIC_RELEASE);
     if (on) {
         sheng_gpu_note_display_wait();
+        if (__atomic_load_n(&gDcvsArmed, __ATOMIC_SEQ_CST))
+            thread_wakeup(event_t(&gDcvsArmed));
     } else if (thread_call_t call = __atomic_load_n(&gGpuDispPowerCall, __ATOMIC_ACQUIRE)) {
         thread_call_enter(call);
     } else {
@@ -3019,7 +3021,16 @@ void gpuDcvsThread(void *, wait_result_t) {
                 wasSleeping = true;
             }
             eligible = false;
-            IOSleep(50);
+            uint64_t deadline = 0;
+            clock_interval_to_deadline(50u, kMillisecondScale, &deadline);
+            if (assert_wait_deadline(event_t(&gDcvsArmed), THREAD_UNINT, deadline) == THREAD_WAITING) {
+                __atomic_store_n(&gDcvsArmed, 1u, __ATOMIC_SEQ_CST);
+                if (!__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE))
+                    clear_wait(current_thread(), THREAD_AWAKENED);
+                else
+                    thread_block(THREAD_CONTINUE_NULL);
+                __atomic_store_n(&gDcvsArmed, 0u, __ATOMIC_RELEASE);
+            }
             continue;
         }
         if (wasSleeping) {

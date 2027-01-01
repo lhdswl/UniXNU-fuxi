@@ -78,6 +78,8 @@ int fuxi_ipcc_sleep_should_wake(void) __attribute__((weak_import));
 void fuxi_ipcc_sleep_leave(void) __attribute__((weak_import));
 void fuxi_ipcc_sleep_resume(void) __attribute__((weak_import));
 void sheng_wifi_wake(void) __attribute__((weak_import));                     // WifiProbe.cpp
+void sheng_cpufreq_sleep_resume(int user_wake) __attribute__((weak_import)); // CpuFreqProbe.cpp
+void fuxi_gpu_display_power(bool on) __attribute__((weak_import));           // GpuPowerProbe.cpp
 void boot_reset_watchdog_ping(void) __attribute__((weak_import));
 int boot_reset_watchdog_sleep_suspend(void) __attribute__((weak_import));
 void boot_reset_watchdog_sleep_resume(void) __attribute__((weak_import));
@@ -122,6 +124,8 @@ enum FuxiWakeSource {
 };
 
 volatile int gWakeSource = FuxiWakeNone;
+volatile uint64_t gWakeRestoreTicks;
+volatile uint32_t gLastWakeMs, gLastResumeUs;
 uint32_t gBaseAfter;                    // platform-sleep-wake-after=<seconds>
 volatile uint32_t gAuto;
 // The counter at which an alarm scheduled by the system is due, 0 none: calendar alarms and the relative debug wake.
@@ -246,6 +250,7 @@ int fuxiSleepShouldWake(uint32_t intid) {
 }
 
 void fuxiSleepRestore(void) {
+    gWakeRestoreTicks = counterNow();
     // A fired alarm is left for buttonsIrq, which turns it off and counts it; one still pending in the RTC is of no more use.
     if (gWakeSource != FuxiWakeAlarm) fuxi_rtc_alarm_disarm();
     if (gIpccEntered) fuxi_ipcc_sleep_leave();
@@ -314,7 +319,11 @@ void quiesceDrivers() {
 }
 
 // The other way round. The governors run again first (at will-power-on, before the power tree raises the framebuffer).
-void resumeGovernors() {__atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);}
+void resumeGovernors(bool userWake = false) {
+    __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
+    if (&sheng_cpufreq_sleep_resume) sheng_cpufreq_sleep_resume(userWake ? 1 : 0);
+    if (userWake && &fuxi_gpu_display_power) fuxi_gpu_display_power(true);
+}
 
 void resumeDrivers() {
     resumeGovernors();
@@ -349,13 +358,25 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
         if (&armcpu_sleep_wake_after) (void)armcpu_sleep_wake_after(gBaseAfter);
         noteEvent(message);
         break;
-    case kIOMessageSystemWillPowerOn:
-        resumeGovernors();
+    case kIOMessageSystemWillPowerOn: {
+        const bool userWake = (gWakeSource == FuxiWakePower || gWakeSource == FuxiWakeTouch);
+        resumeGovernors(userWake);
         if (root && gWakeSource != FuxiWakeNone)
             root->claimSystemWakeEvent(root, kWakeEventSource, wakeReasonName(gWakeSource));
         break;
+    }
     case kIOMessageSystemHasPoweredOn: {
+        const bool userWake = (gWakeSource == FuxiWakePower || gWakeSource == FuxiWakeTouch);
+        // Request user-active before resuming non-display drivers so backboardd/SpringBoard can light the display in parallel.
+        if (root && userWake)
+            root->requestUserActive(root, wakeReasonName(gWakeSource));
+        const uint64_t resumeStart = counterNow();
         resumeDrivers();
+        const uint64_t resumeDone = counterNow();
+        const uint64_t hz = counterHz();
+        gLastResumeUs = static_cast<uint32_t>(((resumeDone - resumeStart) * 1000000ull) / hz);
+        if (gWakeRestoreTicks && resumeDone >= gWakeRestoreTicks)
+            gLastWakeMs = static_cast<uint32_t>(((resumeDone - gWakeRestoreTicks) * 1000ull) / hz);
         if (&armcpu_sleep_wake_after) (void)armcpu_sleep_wake_after(gBaseAfter);
         gDebugWakeSeconds = 0;
         const uint64_t now = counterNow();
@@ -364,12 +385,10 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
             if (due && due <= now) (void)__atomic_compare_exchange_n(&gAlarmDue[i], &due, 0ull, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
         }
         sheng_sleep_stats[7] = sheng_sleep_stats[7] + 1;
-        if (root && (gWakeSource == FuxiWakePower || gWakeSource == FuxiWakeTouch))
-            root->requestUserActive(root, wakeReasonName(gWakeSource));
         const volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
-        IOLog("[fuxi-sleep] woke by %s (reason %u intid %u) after %llu ms; sleeps %u spurious %u masked %u ticks %u unarmed %u "
+        IOLog("[fuxi-sleep] woke by %s (reason %u intid %u) after %llu ms (wake %u ms, resume %u us); sleeps %u spurious %u masked %u ticks %u unarmed %u "
               "cpu_off failures %u rtc rc %d\n", wakeReasonName(gWakeSource), st.last_reason, st.last_intid,
-              static_cast<unsigned long long>(st.asleep_ticks / (counterHz() / 1000)), st.entries, st.spurious, st.masked, st.ticks,
+              static_cast<unsigned long long>(st.asleep_ticks / (hz / 1000)), gLastWakeMs, gLastResumeUs, st.entries, st.spurious, st.masked, st.ticks,
               st.unarmed, st.cpu_off_failures, gRtcRc);
         noteEvent(message);
         break;
@@ -667,12 +686,12 @@ extern "C" int fuxi_sleep_text(char *text, unsigned capacity) {
     clock_get_calendar_microtime(&wall, &micro);
     snprintf(text, capacity,
              "time=%lu state=%d auto=%u allowed=%u passed=%u busy=%u stage=%u result=%d after=%u ack=%u panel=%u\n"
-             "wake=%s intid=%d prepares=%d restores=%d power=%d touch=%d alarm=%d modem=%d refused=%d early=%d willsleep=%d poweredon=%d\n"
+             "wake=%s intid=%d wake_ms=%u resume_us=%u prepares=%d restores=%d power=%d touch=%d alarm=%d modem=%d refused=%d early=%d willsleep=%d poweredon=%d\n"
              "cpu phase=%u sleeps=%u test_sleeps=%u reason=%u intid=%u ms=%llu spurious=%u masked=%u ticks=%u unarmed=%u off_fail=%u\n"
              "psci state=0x%x attempts=%u powerdowns=%u inline=%u errors=%u rc=%d refused=%u source=%u osi=%d\n"
              "rtc state=%d apid=%d armed=%d fired=%d rc=%d counter=%d alarm=%d ctrl=0x%x | wdt rc=%d active=%d %s\n",
              static_cast<unsigned long>(wall), sheng_sleep_stats[0], gAuto, arm64_platform_sleep_allowed, gPassed, gTestBusy, gTestStage, gTestResult, gTestAfter,
-             gAckPending ? 1u : 0u, panelOn() ? 1u : 0u, wakeReasonName(gWakeSource), native_sleep_board_stats[6], native_sleep_board_stats[1],
+             gAckPending ? 1u : 0u, panelOn() ? 1u : 0u, wakeReasonName(gWakeSource), native_sleep_board_stats[6], gLastWakeMs, gLastResumeUs, native_sleep_board_stats[1],
              native_sleep_board_stats[2], native_sleep_board_stats[3], native_sleep_board_stats[4], native_sleep_board_stats[7],
              native_sleep_board_stats[8], native_sleep_board_stats[5], native_sleep_board_stats[9], sheng_sleep_stats[6], sheng_sleep_stats[7], st->phase, st->entries, gTestSleeps,
              st->last_reason, st->last_intid, static_cast<unsigned long long>(st->asleep_ticks / (counterHz() / 1000)), st->spurious,

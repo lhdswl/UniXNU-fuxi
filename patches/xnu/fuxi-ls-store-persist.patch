@@ -1,0 +1,70 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8953,16 +8953,66 @@ native_ls_store_drop(proc_t p, user_addr_t scratch)
+ 	uint32_t keep_store = 0;
+ 	PE_parse_boot_argn("ls-keep", &keep_store, sizeof(keep_store));
+ 	if (keep_store == 1) {
+ 		native_ls_store_status = -2;
+ 		printf("[fuxi-ls] keeping persisted LaunchServices store (ls-keep=1)\n");
+ 		return;
+ 	}
++	uint32_t force_drop = 0;
++	PE_parse_boot_argn("ls-drop", &force_drop, sizeof(force_drop));
++	if (force_drop != 1) {
++		static const char ready[] = "/private/var/ngpu/ls-store-ready-v2";
++		vnode_t ready_vp = NULLVP;
++		if (vnode_lookup(ready, 0, &ready_vp, vfs_context_current()) == 0) {
++			vnode_put(ready_vp);
++			native_ls_store_status = -3;
++			printf("[fuxi-ls] ready marker present; keeping LaunchServices store\n");
++			return;
++		}
++	}
+ 	char (*containers)[64] = kalloc_data(512 * 64, Z_WAITOK);
+ 	char (*files)[64] = kalloc_data(8 * 64, Z_WAITOK);
+ 	char *path = kalloc_data(256, Z_WAITOK);
+ 	int removed = 0, looked = 0;
+ 	if (!containers || !files || !path) {
+ 		native_ls_store_status = -ENOMEM;
+ 		goto done;
+ 	}
++	if (force_drop != 1) {
++		vfs_context_t ctx = vfs_context_current();
++		for (size_t k = 0; k < sizeof(parents) / sizeof(parents[0]); ++k) {
++			unsigned count = 0;
++			if (native_ls_store_names(parents[k], "", containers, 512, &count)) {
++				continue;
++			}
++			for (unsigned i = 0; i < count; ++i) {
++				snprintf(path, 256, "%s/%s/Library/Caches", parents[k], containers[i]);
++				unsigned n = 0;
++				if (native_ls_store_names(path, prefix, files, 8, &n)) {
++					continue;
++				}
++				for (unsigned j = 0; j < n; ++j) {
++					const size_t flen = strlen(files[j]);
++					if (flen < 8 || strcmp(files[j] + flen - 8, ".csstore") != 0) {
++						continue;
++					}
++					snprintf(path, 256, "%s/%s/Library/Caches/%s", parents[k], containers[i], files[j]);
++					vnode_t vp = NULLVP;
++					if (vnode_lookup(path, 0, &vp, ctx) == 0) {
++						struct vnode_attr va;
++						VATTR_INIT(&va);
++						VATTR_WANTED(&va, va_data_size);
++						const int gerr = vnode_getattr(vp, &va, ctx);
++						vnode_put(vp);
++						if (gerr == 0 && VATTR_IS_SUPPORTED(&va, va_data_size) &&
++						    va.va_data_size >= (8ULL * 1024 * 1024)) {
++							native_ls_store_status = -4;
++							printf("[fuxi-ls] populated LaunchServices store present (%llu bytes); keeping\n",
++							    (unsigned long long)va.va_data_size);
++							goto done;
++						}
++					}
++				}
++			}
++		}
++	}
+ 	for (size_t k = 0; k < sizeof(parents) / sizeof(parents[0]); ++k) {
