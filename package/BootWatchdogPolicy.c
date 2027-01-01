@@ -87,7 +87,7 @@ char PE_builtin_boot_args[] =
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     " gop-timed-present=1 platform-sleep=1 thermal-level=1 board-clock=7"
 #else
-    " gop-timed-present=2 platform-sleep=1 platform-sleep-votes=1"
+    " gop-timed-present=2 platform-sleep=1 platform-sleep-votes=1 platform-sleep-auto=1 acm=3"
 #endif
     ;
 
