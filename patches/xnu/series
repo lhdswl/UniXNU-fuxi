@@ -33,3 +33,4 @@ fuxi-perf-strip-dev-overhead.patch
 fuxi-log-tap.patch
 fuxi-disable-execs.patch
 fuxi-ls-store-persist.patch
+fuxi-fp-sandbox.patch

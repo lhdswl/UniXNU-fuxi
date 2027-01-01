@@ -39,6 +39,7 @@ extern "C" void fuxi_sleep_probe(void);   // FuxiSleep.cpp, ArmCpu platform-slee
 extern "C" void fuxi_haptics_probe(void); // FuxiHapticsProbe.cpp, PM8550B HAP525_HV LRA (default haptics=1; 0 disables)
 extern "C" void fuxi_flash_probe(void);   // FuxiFlashProbe.cpp, PM8550 4-ch MVFLASH LED (default flash=1; 0 disables)
 extern "C" void qcom_dsi_backlight_probe(void); // QcomDsiBacklight.cpp, Samsung E6 locked 120 Hz + DCS brightness
+extern "C" void fuxi_fp_boot_init(void) __attribute__((weak_import)); // FuxiOpticalFp.cpp, /dev/fuxi-fp + /arm-io/mesa
 extern "C" void sheng_wifi_probe(void);   // WifiProbe.cpp, boot-arg wifi=N (own thread)
 extern "C" void sheng_bluetooth_probe(void); // BluetoothProbe.cpp, boot-arg bluetooth=1 (own thread)
 extern "C" void sheng_adsp_probe(void);   // AdspProbe.cpp, boot-arg adsp=1 (survey) / adsp=2 (DSP + GLINK)
@@ -240,6 +241,7 @@ void native_hid_input_probe(void) {
     fuxi_haptics_probe();  // PM8550B HAP525_HV LRA haptics (default haptics=1; 0 disables), see FuxiHapticsProbe.cpp
     fuxi_flash_probe();    // PM8550 4-ch MVFLASH rear flashlight/torch (default flash=1; 0 disables), see FuxiFlashProbe.cpp
     qcom_dsi_backlight_probe(); // QcomDsiDcsDisplay locked 120 Hz + DCS brightness (backlight=1)
+    if (&fuxi_fp_boot_init) fuxi_fp_boot_init(); // Goodix optical FOD /dev/fuxi-fp + /arm-io/mesa DT node
     sheng_wifi_probe();
     sheng_bluetooth_probe(); // WCN7850 GENI UART14 + QcaBluetooth + UART.SK (boot-arg bluetooth=1), see BluetoothProbe.cpp
     sheng_adsp_probe();      // SM8550 ADSP survey (default adsp=1) or DSP+GLINK (adsp=2), see AdspProbe.cpp

@@ -395,6 +395,59 @@ def build_camera_caps(device, work, pagesize):
     return {'lib_dir': lib_dir, 'cdhash': verified_cdhash(dylib)}
 
 
+def build_optical_fp_mesa(device, work, pagesize):
+    """Build /usr/lib/libBKDM1.dylib (Touch ID Mesa plugin) + org.unixnu.biometrickitd.mesa.plist."""
+    fp_dir = device / 'package/fp'
+    src = fp_dir / 'bkdm1_mesa.m'
+    plist_src = fp_dir / 'org.unixnu.biometrickitd.mesa.plist'
+    if not src.is_file() or not plist_src.is_file():
+        return None
+    stage = work / 'optical-fp-mesa'
+    lib_dir = stage / 'lib'
+    daemons_dir = stage / 'daemons'
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    daemons_dir.mkdir(parents=True, exist_ok=True)
+    dylib = lib_dir / 'libBKDM1.dylib'
+    sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+    macos_sdk = subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip()
+    extra_inc = []
+    if not (Path(sdk) / 'System/Library/Frameworks/IOKit.framework/Headers/IOKitLib.h').is_file():
+        iokit_hdr = Path(macos_sdk) / 'System/Library/Frameworks/IOKit.framework/Headers'
+        if iokit_hdr.is_dir():
+            inc_root = stage / 'inc'
+            (inc_root / 'IOKit').mkdir(parents=True, exist_ok=True)
+            for hdr in ('IOKitLib.h', 'IOTypes.h', 'IOReturn.h', 'IOKitKeys.h'):
+                p = iokit_hdr / hdr
+                if p.is_file():
+                    shutil.copy2(p, inc_root / 'IOKit' / hdr)
+            extra_inc = ['-I', str(inc_root)]
+    run('xcrun', 'clang',
+        '-target', 'arm64e-apple-ios27.0',
+        '-isysroot', sdk,
+        '-dynamiclib', '-O2', '-g0', '-fobjc-arc',
+        '-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-deprecated-declarations',
+        '-Wl,-not_for_dyld_shared_cache',
+        '-install_name', '/usr/lib/libBKDM1.dylib',
+        '-I', str(fp_dir),
+        *extra_inc,
+        '-F', str(fp_dir / 'stubs'),
+        str(src),
+        '-framework', 'Foundation',
+        '-framework', 'IOKit',
+        '-framework', 'BiometricKit',
+        '-framework', 'BiometricSupport',
+        '-o', str(dylib))
+    dylib.chmod(0o755)
+    run('codesign', '--force', '--sign', '-', '--pagesize', str(pagesize),
+        '--digest-algorithm', 'sha256', '--identifier', 'com.apple.BiometricKit.BKDM1', str(dylib))
+    shutil.copy2(plist_src, daemons_dir / plist_src.name)
+    return {
+        'lib_dir': lib_dir,
+        'daemons_dir': daemons_dir,
+        'cdhash': verified_cdhash(dylib),
+    }
+
+
 def _der_wrap(tag: bytes, body: bytes) -> bytes:
     size = len(body)
     if size < 0x80:
@@ -666,6 +719,7 @@ def _runtime_fingerprint(request: dict, device: Path, tree: Path, pagesize: int,
         device / 'package/fuxi-camera-caps.m',
         device / 'package/fuxi-gpsd.m',
         device / 'package/FuxiGnss.h',
+        device / 'package/fp',
         device / 'drivers/AppleAuthStore',
         device / 'drivers/QcomSdx70Baseband/userspace',
         device / 'drivers/QcomSdx70Baseband/commcenter',
@@ -889,6 +943,17 @@ def _build_with_mount(request, out, work, summary, pagesize, device, seed, data_
             candidate.replace(addon)
             owner_daemon_dirs.append(ssh_res['daemons_dir'])
             summary['debug_ssh'] = ssh_res['report']
+
+        # 4c. Goodix optical under-display fingerprint Touch ID bridge (/usr/lib/libBKDM1.dylib + biometrickitd -module 1).
+        if request.get('optical_fp', True) and addon is not None:
+            fp_res = build_optical_fp_mesa(device, work, pagesize)
+            if fp_res is not None:
+                candidate = work / 'optical-fp-addon.bin'
+                script('addon-add-dir.py', addon, candidate, 'lib', fp_res['lib_dir'])
+                addon = out / 'gpuaddon.bin'
+                candidate.replace(addon)
+                owner_daemon_dirs.append(fp_res['daemons_dir'])
+                summary['optical_fp_mesa'] = {'cdhash': fp_res['cdhash']}
 
         # 5. Wi-Fi userspace + merged 16 KiB-signed OS xpc/launchd.plist containing ALL owner daemons.
         if request.get('wifi_tool') and addon is not None:
