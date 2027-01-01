@@ -41,7 +41,11 @@ static const char policy_tail[] __attribute__((section("__DATA_CONST,__const")))
 // labels remain overridable via enable-jobs=.
 static const char always_disabled_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
     "com.apple.fairplayd.H2,com.apple.fairplayd.A2,com.apple.lskdd,com.apple.nearbyd,"
-    "com.apple.filesystems.fskitd,com.apple.aonsensed,com.apple.centaurid";
+    "com.apple.filesystems.fskitd,com.apple.aonsensed,com.apple.centaurid,"
+    "com.apple.nfcd,com.apple.softwareupdateservicesd,com.apple.mobile.softwareupdated,"
+    "com.apple.accessoryupdaterd,com.apple.uarpd,com.apple.uarpassetmanagerd,"
+    "com.apple.watchpresenced,com.apple.fitnesscoachingd,com.apple.eyereliefd,"
+    "com.apple.ndoagent,com.apple.findmy.findmybeaconingd,com.apple.mobile.obliteration";
 
 static const char lite_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
     "com.apple.photoanalysisd,com.apple.mediaanalysisd,com.apple.mediastream.mstreamd,"
