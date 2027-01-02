@@ -229,7 +229,7 @@ bool voteIdleLocked(bool idle) {
     gMm.idleLevel = idle && ok ? level : 0;
     return ok;
 }
-uint32_t gIdleRails;    // kern.unixnu_mm_idle
+uint32_t gIdleRails = 1u;    // kern.unixnu_mm_idle (default on for low-voltage idle MMCX/MXC)
 } // namespace
 
 // clk_alpha_pll_lucid_evo_ops.set_rate (clk-alpha-pll.c __alpha_pll_trion_set_rate) for disp_cc_pll0, whose third is the core clock

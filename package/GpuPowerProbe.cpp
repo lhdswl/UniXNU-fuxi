@@ -66,6 +66,7 @@
 extern "C" {
 #include "GpuPowerBoard.h"
 }
+#include "FuxiIcc.h"
 
 #include "NativeAdrenoGmuContext.h"
 #include "NativeAdrenoGpuContext.h"
@@ -2896,6 +2897,23 @@ bool gmuHealthy() {
     }
     return true;
 }
+static void updateGpuDdrIcc(unsigned level) {
+    static struct fuxi_icc_path *sGpuDdrPath = nullptr;
+    static bool sGpuDdrChecked = false;
+    static unsigned sGpuDdrTier = UINT32_MAX;
+    if (!sGpuDdrChecked && &fuxi_icc_get && &fuxi_icc_set_bw) {
+        sGpuDdrChecked = true;
+        sGpuDdrPath = fuxi_icc_get("gpu-ddr", FUXI_ICC_MASTER_GFX3D, FUXI_ICC_SLAVE_EBI1,
+                                   FUXI_ICC_TAG_ACTIVE_ONLY);
+    }
+    if (!sGpuDdrPath) return;
+    const unsigned tier = (level <= 1u) ? 0u : ((level >= 4u) ? 2u : 1u);
+    if (tier == sGpuDdrTier) return;
+    static const uint32_t kGpuBwKBps[3] = {0u, 34400000u, 68800000u};
+    if (fuxi_icc_set_bw(sGpuDdrPath, kGpuBwKBps[tier], kGpuBwKBps[tier]) == 0) {
+        sGpuDdrTier = tier;
+    }
+}
 bool gpuVote(unsigned level) {
     unsigned bw = 1;
     level = ShengGmuPerfVote ? ShengGmuPerfVote(level, &bw) : level;
@@ -2910,6 +2928,7 @@ bool gpuVote(unsigned level) {
         native_gpu_perf_vote[1] = bw;
     }
     if (gGpuHfiLock) IOLockUnlock(gGpuHfiLock);
+    if (ok) updateGpuDdrIcc(level);
     return ok;
 }
 extern "C" void sheng_gpu_sleep_quiesce(void) {

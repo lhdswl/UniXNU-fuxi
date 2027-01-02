@@ -187,7 +187,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 +uint32_t sheng_walt_cpu_scale[SHENG_WALT_CPUS] = {280, 280, 280, 856, 856, 856, 856, 1024};
 +/* Shares of a gold core's capacity above which a thread moves to the prime core and below which it goes back, in percent. The CPU frequency
 + * driver lowers them while the user scrolls. */
-+uint32_t sheng_walt_prime_up = 95, sheng_walt_prime_down = 85;
++uint32_t sheng_walt_prime_up = 75, sheng_walt_prime_down = 65;
 +static struct {
 +	uint64_t window;
 +	uint32_t now, before;

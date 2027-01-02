@@ -143,6 +143,33 @@ static int job_in_list(const char *list, const char *start, size_t len) {
     return 0;
 }
 
+// Repair /private/var/mobile/Media{,/DCIM,/PhotoData,/Photos} if created with uid/gid 99 (_unknown)
+// and mode 0750 on host APFS images, which blocks mobile (uid 501) apps like LocalSend and icloudwebd.
+static void fuxi_fix_media_owners(proc_t p, uint64_t scratch) {
+    static const char *const dirs[] = {
+        "/private/var/mobile/Media",
+        "/private/var/mobile/Media/DCIM",
+        "/private/var/mobile/Media/PhotoData",
+        "/private/var/mobile/Media/Photos",
+    };
+    for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i) {
+        if (copyout(dirs[i], scratch, strlen(dirs[i]) + 1)) continue;
+        int32_t result = 0;
+        struct stat64_args sa = {.path = scratch, .ub = scratch + 0x800};
+        struct stat64 st = {0};
+        if (stat64(p, &sa, &result) != 0 || copyin(sa.ub, &st, sizeof(st)) != 0) continue;
+        if (!S_ISDIR(st.st_mode)) continue;
+        if (st.st_uid == 99 || st.st_gid == 99) {
+            struct chown_args ch = {.path = scratch, .uid = 501, .gid = 501};
+            (void)chown(p, &ch, &result);
+        }
+        if ((st.st_mode & 0777) == 0750) {
+            struct chmod_args cm = {.path = scratch, .mode = 0755};
+            (void)chmod(p, &cm, &result);
+        }
+    }
+}
+
 int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
 #ifdef KERNEL
     extern void sheng_wait_display_ready(uint32_t timeout_ms) __attribute__((weak_import));
@@ -182,6 +209,7 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
         return error;
     }
     if (setup == 1) printf("fuxi setup flags reset: Hello page on this boot\n");
+    fuxi_fix_media_owners(p, scratch);
     // Ensure /private/var/vm exists on both fresh and existing persistent Data volumes
     // so iOS 27 Memory Freezer (VM_PAGER_FREEZER_WITH_SWAP = 32) can create /private/var/vm/swapfileN.
     const char *vm_dir = "/private/var/vm";
