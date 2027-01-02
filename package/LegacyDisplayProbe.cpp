@@ -44,6 +44,7 @@ extern "C" void native_keystore_probe(void);
 extern "C" void minimal_appleacm_probe(void);
 extern "C" void sheng_thermal_probe(void);
 extern "C" void sheng_cpufreq_probe(void);
+extern "C" void fuxi_llcc_start(void);   // FuxiLlcc.cpp
 extern "C" void sheng_thermal_level_probe(void);
 extern "C" void sheng_gpu_power_probe(void);
 extern "C" void sheng_board_clock_probe(void) __attribute__((weak_import));
@@ -1315,6 +1316,7 @@ void native_legacy_display_late_probe(void) {
                         }
                         sheng_thermal_probe();
                         sheng_thermal_level_probe();
+                        fuxi_llcc_start();
                         sheng_cpufreq_probe();
                         // Reserve physically contiguous QTEE buffers (gffuxi TA + ION + GPFS) before GPU/Video/userspace fragment RAM.
                         if (&fuxi_qtee_prealloc_boot_buffers) fuxi_qtee_prealloc_boot_buffers();

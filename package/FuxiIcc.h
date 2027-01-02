@@ -44,6 +44,8 @@ struct fuxi_icc_path;
 /* The path from src to dst for client (15 characters are kept for the diagnostics). NULL when the framework is off (boot-arg
  * fuxi-icc=0), a node is unknown or no path exists. The path asks for nothing until its first fuxi_icc_set_bw. */
 struct fuxi_icc_path *fuxi_icc_get(const char *client, uint16_t src, uint16_t dst, uint32_t tag) FUXI_ICC_API;
+/* The fixed clients' votes for a sleeping system (1) and back (0): 0 or a negative errno. */
+int fuxi_icc_sleep(int asleep) FUXI_ICC_API;
 /* Asks for avg_kbps and peak_kbps on the path and returns once the hardware took the new votes. 0, or a negative errno with the
  * request back at its previous value. A NULL path is accepted and does nothing. */
 int fuxi_icc_set_bw(struct fuxi_icc_path *path, uint32_t avg_kbps, uint32_t peak_kbps) FUXI_ICC_API;

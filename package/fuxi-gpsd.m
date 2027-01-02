@@ -36,9 +36,9 @@
 enum { kStart = 1, kStop = 2, kInjectPosition = 8, kInjectTime = 9, kExit = 36 };                    /* proto.gpsd.Request.Type */
 enum { kPvtm = 1, kStopCompleted = 20, kStartCompleted = 22 };                                        /* proto.gpsd.Indication.Type */
 enum { kSuccess = 1, kUnavailable = 8, kFailed = 9 };                                   /* proto.gnss.Result */
-enum { kRegEvents = 0x21, kLocStart = 0x22, kLocStop = 0x23, kPositionReport = 0x24, kLocInjectTime = 0x38, kLocInjectPosition = 0x39, kLocMode = 0x4a };
+enum { kRegEvents = 0x21, kLocStart = 0x22, kLocStop = 0x23, kPositionReport = 0x24, kLocInjectTime = 0x38, kLocInjectPosition = 0x39, kLocLock = 0x3a, kLocMode = 0x4a };
 enum { kRequestFlag = 0, kResponseFlag = 2, kIndicationFlag = 4 };                                    /* QMI message flags */
-enum { kMaskPosition = 1, kPeriodic = 1, kAccuracyHigh = 3, kIntermediateOff = 2, kStandalone = 4, kSessionSuccess = 0,
+enum { kMaskPosition = 1, kPeriodic = 1, kAccuracyHigh = 3, kIntermediateOff = 2, kStandalone = 4, kLockNone = 1, kSessionSuccess = 0,
     kOneSigma = 63 /* percent; LocApiV02Adapter.cpp injectPosition */ };
 
 static os_log_t gLog;
@@ -202,7 +202,8 @@ static void position(const uint8_t *p, const uint8_t *end)
 /* ---- the session ---- */
 static bool begin(void)
 {
-    struct buf mode = {.n = 0}, events = {.n = 0}, start = {.n = 0};
+    struct buf lock = {.n = 0}, mode = {.n = 0}, events = {.n = 0}, start = {.n = 0};
+    tlv32(&lock, 0x01, kLockNone);          /* as GnssAdapter::enableCommand: the modem keeps the lock Android left */
     tlv32(&mode, 0x01, kStandalone);
     tlv64(&events, 0x01, kMaskPosition);
     tlv8(&start, 0x01, FUXI_GNSS_SESSION);
@@ -210,7 +211,7 @@ static bool begin(void)
     tlv32(&start, 0x11, kAccuracyHigh);
     tlv32(&start, 0x12, kIntermediateOff);
     tlv32(&start, 0x13, 1000);
-    return qmi(kLocMode, &mode) && qmi(kRegEvents, &events) && qmi(kLocStart, &start);
+    return qmi(kLocLock, &lock) && qmi(kLocMode, &mode) && qmi(kRegEvents, &events) && qmi(kLocStart, &start);
 }
 static bool end(void)
 {

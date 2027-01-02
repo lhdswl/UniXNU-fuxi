@@ -39,6 +39,7 @@ extern "C" {
 }
 
 extern "C" bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out) __attribute__((weak_import));
+extern "C" {volatile uint64_t fuxi_usb_pause_until;}   // mach_continuous_time, 0 for off; BootDiagExport.c
 extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
 extern "C" volatile uint32_t sheng_gpu_busy_pm __attribute__((weak_import));
 extern "C" volatile int32_t fuxi_virtual_skin_mc = THERMAL_NONE;
@@ -512,6 +513,7 @@ class AppleSmartBattery : public IOPMPowerSource {
         self->chargeThermalArmed = false;
         self->chargeThermalPeriodMs = 0;
         if (!self->wasUp || self->systemSleeping) return;
+        if (self->syncUsbPause()) self->pump();
         const bool ext = self->lastExternal == 1;
         bool runPid = false;
         if (ext && self->chargeThermalEnabled) {
@@ -538,6 +540,18 @@ class AppleSmartBattery : public IOPMPowerSource {
             self->chargeThermalPeriodMs = period;
             sender->setTimeoutMS(period);
         }
+    }
+
+    // kern.unixnu_usb_pause: for a measurement on battery with the cable in. It ends with its time or at 15 %.
+    bool syncUsbPause() {
+        const uint64_t until = __atomic_load_n(&fuxi_usb_pause_until, __ATOMIC_ACQUIRE);
+        if (!until && bm.input_wanted < 0) return false;
+        ShengBatterySnapshot s;
+        sheng_battmgr_snapshot(&bm, &s);
+        const bool on = until && mach_continuous_time() < until && (!s.present || s.percent > 15);
+        if (!on && until) __atomic_store_n(&fuxi_usb_pause_until, UINT64_C(0), __ATOMIC_RELEASE);
+        sheng_battmgr_set_input_suspend(&bm, on ? 1 : 0);
+        return true;
     }
 
     void syncChargeLimit() {

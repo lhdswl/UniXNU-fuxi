@@ -1844,8 +1844,9 @@ static int cmdSwipe(int argc, char **argv) {
 
 // The Home button as a keyboard's Consumer page Menu key (HID usage 0x0c/0x40), which SpringBoard takes on every device.
 static int cmdButton(int argc, char **argv) {
-    if (argc < 2 || strcmp(argv[1], "home") != 0) {
-        fputs("usage: button home\n", stderr);
+    const uint32_t usage = argc < 2 ? 0 : !strcmp(argv[1], "home") ? 0x40u : !strcmp(argv[1], "power") ? 0x30u : 0;   // consumer page
+    if (!usage) {
+        fputs("usage: button home|power\n", stderr);
         return 2;
     }
     void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
@@ -1859,7 +1860,7 @@ static int cmdButton(int argc, char **argv) {
         return 1;
     }
     for (int down = 1; down >= 0; --down) {
-        CFTypeRef e = key(kCFAllocatorDefault, mach_absolute_time(), 0x0cu, 0x40u, down != 0, 0u);
+        CFTypeRef e = key(kCFAllocatorDefault, mach_absolute_time(), 0x0cu, usage, down != 0, 0u);
         if (e) {
             if (hid.SetSenderID) hid.SetSenderID(e, 0x8000000817319372ULL);
             hid.ClientDispatch(client, e);

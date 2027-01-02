@@ -115,6 +115,8 @@ size_t fuxi_mm_rail_text(char *out, size_t capacity);
 int fuxi_mm_idle_control(int set, int value);
 /* disp_cc_mdss_mdp_clk_src to 375 or 514 MHz while the display runs at nominal voltage. */
 int fuxi_mm_display_clock(uint32_t mhz);
+// The display's clock, bus votes and rail for a sleeping system, and back; the panel is dark both times. 0 or a negative errno.
+int fuxi_mm_display_sleep(int asleep);
 
 /* The camera's bandwidth on one of its three ports of the multimedia network, in bytes per second as the stock camera driver counts
  * it: HF the sum of the ISP paths (IFE, SFE), SF the sum of IPE, BPS and JPEG, ICP the firmware's own traffic. It holds until the

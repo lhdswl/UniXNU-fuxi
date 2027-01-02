@@ -79,6 +79,10 @@ extern volatile uint32_t native_external_display_active __attribute__((weak_impo
 extern volatile uint32_t sheng_thermal_pressure_level __attribute__((weak_import));
 extern uint32_t sheng_walt_cpu_scale[8] __attribute__((weak_import));                  // osfmk/kern/sched_prim.c
 extern uint32_t sheng_walt_cpu_task_demand(unsigned int cpu) __attribute__((weak_import));
+extern void sheng_walt_cpu_load(unsigned int cpu, uint32_t *fresh, bool *early) __attribute__((weak_import));
+extern uint32_t sheng_walt_gold_overloaded __attribute__((weak_import));
+extern void (*sheng_walt_raise_hook)(unsigned int cpu, uint32_t demand) __attribute__((weak_import));
+extern void (*sheng_app_launch_hook)(void) __attribute__((weak_import));                // osfmk/kern/task_policy.c
 extern uint32_t sheng_walt_prime_up __attribute__((weak_import)), sheng_walt_prime_down __attribute__((weak_import));
 extern volatile uint32_t sheng_sched_low_power __attribute__((weak_import));
 extern void sheng_wifi_awdl_panel_power(int on) __attribute__((weak_import));
@@ -87,6 +91,7 @@ extern volatile uint32_t armcpu_cpu_init_completed __attribute__((weak_import));
 void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores) __attribute__((weak_import));
 uint64_t sheng_cpu_idle_mach(int cpu);
 }
+extern "C" void fuxi_cpufreq_wake(void);
 static_assert(sizeof(native_cpufreq_rec) == 32, "cpufreq record");
 enum {kCpuFreqRing = 32768};   // BootDiagExport.c CpuFreqRing
 
@@ -298,8 +303,8 @@ constexpr int32_t kThermalNone = THERMAL_NONE;
 // and MASTER_LLCC to SLAVE_EBI1). dcvs_icc.c commit_icc_freq votes the frequency times qcom,bus-width as peak bandwidth.
 constexpr uint32_t kDdrBytes = 4, kLlccBytes = 16;
 struct MemVote {
-    struct fuxi_icc_path *ddr, *llcc;
-    uint32_t ddrKHz, llccKHz, sends, fails;
+    struct fuxi_icc_path *ddr, *llcc, *qos;
+    uint32_t ddrKHz, llccKHz, ddrQos, sends, fails;
 };
 MemVote gMemVote;
 
@@ -450,6 +455,12 @@ void initMemVote() {
     if (!gMemBcmEnabled || gMemVote.ddr) return;
     gMemVote.ddr = fuxi_icc_get("memlat-ddr", FUXI_ICC_MASTER_LLCC, FUXI_ICC_SLAVE_EBI1, FUXI_ICC_TAG_ACTIVE_ONLY);
     gMemVote.llcc = fuxi_icc_get("memlat-llcc", FUXI_ICC_MASTER_APPSS_PROC, FUXI_ICC_SLAVE_LLCC, FUXI_ICC_TAG_ACTIVE_ONLY);
+    gMemVote.qos = fuxi_icc_get("memlat-ddrqos", FUXI_ICC_MASTER_LLCC, FUXI_ICC_SLAVE_EBI1, FUXI_ICC_TAG_ACTIVE_ONLY | FUXI_ICC_TAG_PERF_MODE);
+}
+
+// The DDRQOS client (dcvs_icc.c): frequency 0 or 1 times bus width 1.
+void applyDdrQos(uint32_t on) {
+    if (on != gMemVote.ddrQos && !fuxi_icc_set_bw(gMemVote.qos, 0, on)) gMemVote.ddrQos = on;
 }
 
 // The CPUs' request for the DDR and LLCC frequency; 0 drops it.
@@ -529,6 +540,36 @@ void setLevel(unsigned d, unsigned at) {
                 __atomic_store_n(&sheng_walt_cpu_scale[c], (uint32_t)((uint64_t)fuxi_cpu_capacity[d] * w.votedKHz / gLevels[d].khz[gLevels[d].count - 1]), __ATOMIC_RELAXED);
 }
 
+// Between two windows: a thread that needs more than its CPU's domain runs at (waltgov_fast_switch). Only ever upwards and within the
+// window's limit; the next window decides anew from the same demand. Runs in the scheduler, so no lock: gRaised carries the level to the loop.
+volatile uint32_t gLimitAt[3];     // the last window's highest level, plus one; 0 while the loop does not run
+volatile uint32_t gRaised[3];      // level written here since the last window, plus one
+void walt_raise(unsigned int cpu, uint32_t demand) {
+    if (cpu >= kCpus) return;
+    const unsigned d = (unsigned)kCpuDomain[cpu];
+    const uint32_t limit = __atomic_load_n(&gLimitAt[d], __ATOMIC_ACQUIRE);
+    Window &w = gDomain[d];
+    if (!limit || !w.va) return;
+    const Levels &l = gLevels[d];
+    const uint32_t task = fuxi_walt_task_khz(d, demand, l.khz[l.count - 1]);
+    unsigned want = levelFor(l, task + task / 4u);
+    if (want > limit - 1u) want = limit - 1u;
+    if (l.khz[want] <= w.votedKHz) return;
+    wr32(w.va, kRegPerfState, l.index[want]);
+    if (rd32(w.va, kRegDcvsCtrl) & 1)
+        for (unsigned c = 1; c < kDomainCpus[d]; ++c) wr32(w.va, kRegPerfState + c * 4, l.index[want]);
+    w.votedKHz = l.khz[want];
+    for (unsigned c = 0; c < kCpus; ++c)
+        if (kCpuDomain[c] == (int)d)
+            __atomic_store_n(&sheng_walt_cpu_scale[c], (uint32_t)((uint64_t)fuxi_cpu_capacity[d] * l.khz[want] / l.khz[l.count - 1]), __ATOMIC_RELAXED);
+    __atomic_store_n(&gRaised[d], want + 1u, __ATOMIC_RELEASE);
+}
+volatile uint32_t gLaunchSeq;
+void app_launch() {
+    __atomic_fetch_add(&gLaunchSeq, 1u, __ATOMIC_RELEASE);
+    fuxi_cpufreq_wake();
+}
+
 unsigned findLevelAtForVoted(const Levels &l, int voted) {
     if (voted < 0 || !l.count) return 0;
     for (unsigned i = 0; i < l.count; ++i)
@@ -548,6 +589,7 @@ uint32_t minKHz(unsigned d, bool panelOff) {
 
 void quiesceForSleep() {
     if (gMode < 2 || !gLock) return;
+    for (unsigned d = 0; d < 3; ++d) __atomic_store_n(&gLimitAt[d], 0u, __ATOMIC_RELEASE);
     IOLockLock(gLock);
     for (unsigned d = 0; d < 3; ++d) {
         Window &w = gDomain[d];
@@ -573,6 +615,7 @@ void quiesceForSleep() {
     IOLockUnlock(gLock);
     if (gMemVote.ddr) {
         lockMemBcm();
+        applyDdrQos(0);
         if (gMemVote.ddrKHz || gMemVote.llccKHz) (void)applyMemVote(0, 0);
         unlockMemBcm();
         IOLockLock(gLock);
@@ -596,6 +639,11 @@ void governorThread(void *, wait_result_t) {
     fuxi_walt_cpu walt[kCpus] = {};
     uint64_t touchAbs = 0, touchEnd = 0, wakeAbs = 0, wakeEnd = 0, frameAbs = 0, frameEnd = 0, scrollAbs = 0, scrollEnd = 0;
     bool scrolling = false;
+    uint64_t launchAbs = 0, launchEnd = 0;
+    uint32_t launchSeq = __atomic_load_n(&gLaunchSeq, __ATOMIC_ACQUIRE);
+    nanoseconds_to_absolutetime((uint64_t)FUXI_LAUNCH_BOOST_MS * 1000000, &launchAbs);
+    if (&sheng_walt_raise_hook && &sheng_walt_cpu_scale) sheng_walt_raise_hook = walt_raise;
+    if (&sheng_app_launch_hook) sheng_app_launch_hook = app_launch;
     nanoseconds_to_absolutetime((uint64_t)FUXI_TOUCH_BOOST_MS * 1000000, &touchAbs);
     nanoseconds_to_absolutetime((uint64_t)FUXI_WAKE_BOOST_MS * 1000000, &wakeAbs);
     nanoseconds_to_absolutetime((uint64_t)FUXI_SCROLL_MAX_MS * 1000000, &scrollAbs);
@@ -623,7 +671,7 @@ void governorThread(void *, wait_result_t) {
     uint32_t full[3] = {}, late[3] = {};
     uint64_t fullVote[3] = {}, fullState[3] = {};   // sums of MHz over the windows counted in full
     bool active = false, wasSleeping = false;
-    uint64_t memDownNs = 0;
+    uint64_t memDownNs = 0, memQosNs = 0;
     ShengThermalBoostSnapshot tsnap = {};
     bool haveTsnap = false;
     fuxi_skin_state skinSt = {};
@@ -730,6 +778,12 @@ void governorThread(void *, wait_result_t) {
                 haveSubmit = true;
             }
         }
+        const uint32_t nowLaunch = __atomic_load_n(&gLaunchSeq, __ATOMIC_ACQUIRE);
+        if (nowLaunch != launchSeq) {
+            launchSeq = nowLaunch;
+            launchEnd = t + launchAbs;
+        }
+        const bool launching = !panelOff && t < launchEnd && powerMode != SHENG_PM_LOW_POWER;
         // Wake boost applies immediately while the panel is still turning on (native_legacy_panel_off clears at the end of wake)
         // and is cancelled by display-off / sleep quiesce via gWakeCancelSeq.
         const bool framing = !panelOff && t < frameEnd, touching = !panelOff && t < touchEnd, waking = t < wakeEnd;
@@ -756,6 +810,7 @@ void governorThread(void *, wait_result_t) {
         // What the window's load asks of its domain and of the memory: the busy share at the frequency the domain was voted.
         uint32_t domainKHz[3] = {};
         fuxi_mem_request memWant = {};
+        uint64_t goldLoad = 0;
         for (unsigned c = 0; c < kCpus; ++c) {
             const unsigned d = (unsigned)kCpuDomain[c];
             const uint32_t ranKHz = ready[d] ? gLevels[d].khz[cur[d]] : 0u;
@@ -764,11 +819,25 @@ void governorThread(void *, wait_result_t) {
                 const uint32_t task = fuxi_walt_task_khz(d, sheng_walt_cpu_task_demand(c), gLevels[d].khz[gLevels[d].count - 1]);
                 if (task > demand) demand = task;
             }
-            const uint32_t next = fuxi_walt_next_khz(d, demand, cpuBusy[c], framing ? 1 : 0);
+            uint32_t fresh = 0;
+            bool early = false;
+            if (&sheng_walt_cpu_load && ready[d]) sheng_walt_cpu_load(c, &fresh, &early);
+            const uint32_t next = fuxi_walt_next_khz(d, demand, cpuBusy[c], framing ? 1 : 0, early ? 1 : 0,
+                fresh ? fuxi_walt_task_khz(d, fresh, gLevels[d].khz[gLevels[d].count - 1]) : 0u);
+            if (d == 1u && ready[d]) goldLoad += (uint64_t)ranKHz * cpuBusy[c] / 1000u;
             if (next > domainKHz[d]) domainKHz[d] = next;
             fuxi_memlat_add(&memWant, d, (uint32_t)((uint64_t)ranKHz * cpuBusy[c] / 1000u));
         }
+        // Above 80 % of what its four cores can do the gold domain may send work to the prime core (walt_lb.c, 1280 / 1024).
+        if (&sheng_walt_gold_overloaded && ready[1])
+            __atomic_store_n(&sheng_walt_gold_overloaded, goldLoad * 1280u >= (uint64_t)gLevels[1].khz[gLevels[1].count - 1] * kDomainCpus[1] * 1024u ? 1u : 0u,
+                             __ATOMIC_RELAXED);
         if (scrolling && memWant.l3_khz < FUXI_TOUCH_L3_KHZ) memWant.l3_khz = FUXI_TOUCH_L3_KHZ;
+        if (launching) {
+            memWant.l3_khz = FUXI_LAUNCH_L3_KHZ;
+            memWant.llcc_khz = FUXI_LAUNCH_LLCC_KHZ;
+            memWant.ddr_khz = FUXI_LAUNCH_DDR_KHZ;
+        }
         snapshotBegin(t, ns, cpuBusy, rec.flags);
         ShengThermalBoostSnapshot latest = {};
         if (&sheng_thermal_boost_snapshot && sheng_thermal_boost_snapshot(&latest)) {
@@ -836,9 +905,13 @@ void governorThread(void *, wait_result_t) {
             if (touching && lowKHz < fuxi_touch_khz[d]) lowKHz = fuxi_touch_khz[d];
             if (scrolling && lowKHz < fuxi_scroll_khz[d]) lowKHz = fuxi_scroll_khz[d];
             if (waking && lowKHz < fuxi_wake_khz[d]) lowKHz = fuxi_wake_khz[d];
+            if (launching) lowKHz = l.khz[l.count - 1];
             unsigned want = levelFor(l, domainKHz[d] > lowKHz ? domainKHz[d] : lowKHz);
             if (want > maxAt) want = maxAt;
+            const uint32_t raised = __atomic_exchange_n(&gRaised[d], 0u, __ATOMIC_ACQ_REL);
+            if (raised) cur[d] = raised - 1u;
             if (want != cur[d]) {cur[d] = want; setLevel(d, want); ++changes[d];}
+            __atomic_store_n(&gLimitAt[d], maxAt + 1u, __ATOMIC_RELEASE);
             khzNs[d] += (uint64_t)l.khz[cur[d]] / 1000 * ns;
             busyNs[d] += busy[d] * ns / 10;
             const uint64_t us = ns / 1000, busyUs = busy[d] * us / 1000;
@@ -881,7 +954,7 @@ void governorThread(void *, wait_result_t) {
             curRecMask = heatMask;
             __atomic_store_n(&gAppliedRecMask, curRecMask, __ATOMIC_RELEASE);
         }
-        active = framing || touching || waking || (!panelOff && (busy[1] >= 350 || busy[2] >= 350));
+        active = framing || touching || waking || launching || (!panelOff && (busy[1] >= 350 || busy[2] >= 350));
         fuxi_icc_retry();
         if (gMemVote.ddr) {
             lockMemBcm();
@@ -893,6 +966,9 @@ void governorThread(void *, wait_result_t) {
             const uint32_t ddrUp = ddr > gMemVote.ddrKHz ? ddr : gMemVote.ddrKHz;
             const uint32_t llccUp = llcc > gMemVote.llccKHz ? llcc : gMemVote.llccKHz;
             const bool lower = ddr < gMemVote.ddrKHz || llcc < gMemVote.llccKHz;
+            if (memWant.ddr_qos) applyDdrQos(1);
+            memQosNs = memWant.ddr_qos ? 0 : memQosNs + ns;
+            if (gMemVote.ddrQos && memQosNs >= FUXI_MEM_DOWN_HOLD_NS) applyDdrQos(0);
             memDownNs = lower ? memDownNs + ns : 0;
             if (lower && memDownNs >= FUXI_MEM_DOWN_HOLD_NS) {
                 if (applyMemVote(ddr, llcc)) memDownNs = 0;

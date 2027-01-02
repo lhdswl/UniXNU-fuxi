@@ -70,6 +70,7 @@ void qcom_pmic_flash_sleep_quiesce(void) __attribute__((weak_import));
 void qcom_camera_idle(void) __attribute__((weak_import));
 void sheng_wifi_awdl_sleep_quiesce(void) __attribute__((weak_import));
 void sheng_wifi_sleep_radio(int sleeping) __attribute__((weak_import));
+int sheng_wifi_wow_armed(void) __attribute__((weak_import));
 void sheng_bt_sleep_resume(void) __attribute__((weak_import));
 void sheng_bt_sleep_rx_mask(int masked) __attribute__((weak_import));        // BluetoothProbe.cpp
 void sheng_audio_sleep_resume(void) __attribute__((weak_import));            // AudioProbe.cpp
@@ -87,6 +88,8 @@ int boot_reset_watchdog(uint32_t deadline, char *text, unsigned cap) __attribute
 int boot_reset_watchdog_disarm(void) __attribute__((weak_import));
 int boot_reset_wdt_active(void) __attribute__((weak_import));
 int fuxi_icc_flush_sleep_sets(void) __attribute__((weak_import));            // FuxiIcc.cpp
+int fuxi_mm_display_sleep(int asleep) __attribute__((weak_import));          // FuxiMmRails.cpp
+extern volatile uint32_t native_ufs_bus_votes[2] __attribute__((weak_import));   // ShengUfs: cast, taken back
 void boot_reset_psci_emergency(void) __attribute__((weak_import));
 
 // [0] state (0 unused, 1 probing, 2 registered, negative error), [1] prepares, [2] restores,
@@ -121,6 +124,7 @@ enum FuxiWakeSource {
     FuxiWakeTouch = 2,
     FuxiWakeAlarm = 3,
     FuxiWakeModem = 4,
+    FuxiWakeWifi = 5,
 };
 
 volatile int gWakeSource = FuxiWakeNone;
@@ -142,8 +146,10 @@ volatile uint32_t gEventSeq, gLastEvent;       // sleep/wake notifications, for 
 uint32_t gTestSleeps;
 char gWdtText[96];
 
-// The modem's line is last: it counts only with kern.unixnu_sleep_modem_wake.
-const uint32_t kFuxiWakeSpis[] = {kSpmiWakeIntid, kTouchWakeIntid, kIpccWakeIntid};
+constexpr uint32_t kWifiWakeIntid = 32u + 141u;   // PCIe0 msi0 (WifiProbe.cpp)
+constexpr uint32_t kDataWakeIntid = 32u + 432u;   // the IPA's GSI, received mobile data (QcomIpaV55.h QCOM_IPA_V55_GSI_INTID)
+// The buttons and the touch screen always; the modem and its data with kern.unixnu_sleep_modem_wake, Wi-Fi with wake on wireless LAN armed.
+uint32_t gWakeSpis[5] = {kSpmiWakeIntid, kTouchWakeIntid};
 volatile uint32_t gModemWake;
 bool gIpccEntered;
 uint32_t gPowerEdges;                          // fuxi_power_key_edges as the system went to sleep
@@ -151,6 +157,8 @@ volatile uint32_t *gRsc;                       // the RSC of the application pro
 QcomRscLayout gRscLayout;
 constexpr uint32_t kTcsOffset = 0xd00;
 bool gSharedState, gRscBusy;
+int gDisplayRc;                                // the last fuxi_mm_display_sleep
+bool gUfsHeld;                                 // the last sleep began with the storage's bandwidth still voted
 bool gSleepVotes;                              // platform-sleep-votes=1: the bandwidth clients' sleep and wake sets go into the TCSs
 
 // While iOS may not sleep by itself, every sleep is a test's and ends within its seconds, with the watchdog left armed; that covers a
@@ -199,6 +207,7 @@ void fuxiSleepPrepare(void) {
         // _rpmh_flush: the framework clears the four TCSs and writes the sets its clients asked for, or refuses.
         if (gSleepVotes && !gRscBusy) gRscBusy = fuxi_icc_flush_sleep_sets() != 0;
     }
+    gUfsHeld = &native_ufs_bus_votes && native_ufs_bus_votes[0] >= native_ufs_bus_votes[1];
     native_sleep_board_stats[1] = native_sleep_board_stats[1] + 1;
     sheng_sleep_stats[1] = sheng_sleep_stats[1] + 1;
 }
@@ -223,6 +232,11 @@ int fuxiSleepShouldWake(uint32_t intid) {
         }
         native_sleep_board_stats[5] = native_sleep_board_stats[5] + 1;
         return 0;
+    }
+    if (intid == kWifiWakeIntid || intid == kDataWakeIntid) {   // in M3 the endpoint raises its line only to wake the host
+        gWakeSource = intid == kWifiWakeIntid ? FuxiWakeWifi : FuxiWakeModem;
+        native_sleep_board_stats[6] = static_cast<int32_t>(intid);
+        return 1;
     }
     if (intid == kSpmiWakeIntid) {
         const int source = fuxi_buttons_sleep_should_wake();
@@ -282,8 +296,8 @@ struct armcpu_sleep_board gFuxiSleepBoard = {
     .prepare = fuxiSleepPrepare,
     .should_wake = fuxiSleepShouldWake,
     .restore = fuxiSleepRestore,
-    .wake_spis = kFuxiWakeSpis,
-    .wake_spi_count = sizeof(kFuxiWakeSpis) / sizeof(kFuxiWakeSpis[0]) - 1,
+    .wake_spis = gWakeSpis,
+    .wake_spi_count = 2,
     .tick = fuxiSleepTick,
     .tick_s = 10,
 };
@@ -294,6 +308,7 @@ const char *wakeReasonName(int source) {
     case FuxiWakeTouch: return "fuxi tap-to-wake";
     case FuxiWakeAlarm: return "fuxi alarm";
     case FuxiWakeModem: return "fuxi modem";
+    case FuxiWakeWifi: return "fuxi wifi";
     default: return "fuxi wake";
     }
 }
@@ -315,12 +330,19 @@ void quiesceDrivers() {
     if (&sheng_bt_sleep_quiesce) sheng_bt_sleep_quiesce();
     __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
     if (&sheng_gpu_sleep_quiesce) sheng_gpu_sleep_quiesce();
+    if (&fuxi_mm_display_sleep && !panelOn()) gDisplayRc = fuxi_mm_display_sleep(1);
     if (&sheng_cpufreq_sleep_quiesce) sheng_cpufreq_sleep_quiesce();
 }
 
 // The other way round. The governors run again first (at will-power-on, before the power tree raises the framebuffer).
 void resumeGovernors(bool userWake = false) {
     __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
+    if (&fuxi_mm_display_sleep) {
+        if (const int error = fuxi_mm_display_sleep(0)) {
+            gDisplayRc = error;
+            IOLog("[fuxi-sleep] the display clock did not come back: %d\n", error);
+        }
+    }
     if (&sheng_cpufreq_sleep_resume) sheng_cpufreq_sleep_resume(userWake ? 1 : 0);
     if (userWake && &fuxi_gpu_display_power) fuxi_gpu_display_power(true);
 }
@@ -347,8 +369,13 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
     switch (message) {
     case kIOMessageSystemWillSleep:
         gPowerEdges = __atomic_load_n(&fuxi_power_key_edges, __ATOMIC_ACQUIRE);
-        gFuxiSleepBoard.wake_spi_count = sizeof(kFuxiWakeSpis) / sizeof(kFuxiWakeSpis[0]) - (gModemWake ? 0u : 1u);
         quiesceDrivers();
+        gFuxiSleepBoard.wake_spi_count = 2;
+        if (gModemWake) {
+            gWakeSpis[gFuxiSleepBoard.wake_spi_count++] = kIpccWakeIntid;
+            gWakeSpis[gFuxiSleepBoard.wake_spi_count++] = kDataWakeIntid;
+        }
+        if (&sheng_wifi_wow_armed && sheng_wifi_wow_armed()) gWakeSpis[gFuxiSleepBoard.wake_spi_count++] = kWifiWakeIntid;
         if (&armcpu_sleep_wake_after) (void)armcpu_sleep_wake_after(secondsToWake());
         sheng_sleep_stats[6] = sheng_sleep_stats[6] + 1;
         noteEvent(message);
@@ -689,7 +716,7 @@ extern "C" int fuxi_sleep_text(char *text, unsigned capacity) {
              "wake=%s intid=%d wake_ms=%u resume_us=%u prepares=%d restores=%d power=%d touch=%d alarm=%d modem=%d refused=%d early=%d willsleep=%d poweredon=%d\n"
              "cpu phase=%u sleeps=%u test_sleeps=%u reason=%u intid=%u ms=%llu spurious=%u masked=%u ticks=%u unarmed=%u off_fail=%u\n"
              "psci state=0x%x attempts=%u powerdowns=%u inline=%u errors=%u rc=%d refused=%u source=%u osi=%d\n"
-             "rtc state=%d apid=%d armed=%d fired=%d rc=%d counter=%d alarm=%d ctrl=0x%x | wdt rc=%d active=%d %s\n",
+             "rtc state=%d apid=%d armed=%d fired=%d rc=%d counter=%d alarm=%d ctrl=0x%x | display=%d ufs_held=%u | wdt rc=%d active=%d %s\n",
              static_cast<unsigned long>(wall), sheng_sleep_stats[0], gAuto, arm64_platform_sleep_allowed, gPassed, gTestBusy, gTestStage, gTestResult, gTestAfter,
              gAckPending ? 1u : 0u, panelOn() ? 1u : 0u, wakeReasonName(gWakeSource), native_sleep_board_stats[6], gLastWakeMs, gLastResumeUs, native_sleep_board_stats[1],
              native_sleep_board_stats[2], native_sleep_board_stats[3], native_sleep_board_stats[4], native_sleep_board_stats[7],
@@ -700,7 +727,7 @@ extern "C" int fuxi_sleep_text(char *text, unsigned capacity) {
              deep[ArmcpuDeepTickRefused], deep[ArmcpuDeepLastSource],
              &armcpu_sleep_osi_rc ? armcpu_sleep_osi_rc : -99, fuxi_rtc_alarm_stats[0],
              fuxi_rtc_alarm_stats[4], fuxi_rtc_alarm_stats[1], fuxi_rtc_alarm_stats[2], fuxi_rtc_alarm_stats[3],
-             fuxi_rtc_alarm_stats[5], fuxi_rtc_alarm_stats[6], static_cast<unsigned>(fuxi_rtc_alarm_stats[7]), gWdtRc,
+             fuxi_rtc_alarm_stats[5], fuxi_rtc_alarm_stats[6], static_cast<unsigned>(fuxi_rtc_alarm_stats[7]), gDisplayRc, gUfsHeld ? 1u : 0u, gWdtRc,
              &boot_reset_wdt_active ? boot_reset_wdt_active() : -1, gWdtText);
     return 0;
 }

@@ -60,14 +60,26 @@ static inline uint32_t fuxi_memlat_lookup(const struct fuxi_memlat_row *rows, un
 }
 #define FUXI_MEMLAT(table, cpu_khz) fuxi_memlat_lookup(table, (unsigned)(sizeof(table) / sizeof((table)[0])), cpu_khz)
 
-struct fuxi_mem_request { uint32_t l3_khz, llcc_khz, ddr_khz; };
+struct fuxi_mem_request { uint32_t l3_khz, llcc_khz, ddr_khz, ddr_qos; };
+
+/* [boot] init.kernel.post_boot-kalama.sh, DDR prime monitor: freq_scale_pct 25 between 1500 and 2726 MHz. memlat.c
+ * calculate_mon_sampling_freq raises the effective frequency by up to that share, the more the fewer instructions run per miss; without that
+ * count the whole share applies.
+ * DDRQOS prime-latfloor ([dt] kalama-v2.dtsi, ipm_ceil 25000): above 2054.4 MHz the memory controller serves the CPU with low latency. */
+enum { FUXI_DDR_SCALE_PCT = 25, FUXI_DDR_SCALE_FLOOR_KHZ = 1500000, FUXI_DDR_SCALE_CEIL_KHZ = 2726000, FUXI_DDRQOS_KHZ = 2054400 };
 
 /* Raise the request to what one CPU of the domain asks for at this effective frequency. */
 static inline void fuxi_memlat_add(struct fuxi_mem_request *r, unsigned domain, uint32_t cpu_khz)
 {
     const uint32_t l3 = domain ? FUXI_MEMLAT(fuxi_memlat_l3_gold, cpu_khz) : FUXI_MEMLAT(fuxi_memlat_l3_silver, cpu_khz);
     const uint32_t llcc = domain ? FUXI_MEMLAT(fuxi_memlat_llcc_gold, cpu_khz) : FUXI_MEMLAT(fuxi_memlat_llcc_silver, cpu_khz);
-    const uint32_t ddr = domain ? FUXI_MEMLAT(fuxi_memlat_ddr_gold, cpu_khz) : FUXI_MEMLAT(fuxi_memlat_ddr_silver, cpu_khz);
+    uint32_t scaled = cpu_khz;
+    if (domain == 2u && cpu_khz > FUXI_DDR_SCALE_FLOOR_KHZ && cpu_khz < FUXI_DDR_SCALE_CEIL_KHZ) {
+        scaled += cpu_khz / 100u * FUXI_DDR_SCALE_PCT;
+        if (scaled > FUXI_DDR_SCALE_CEIL_KHZ) scaled = FUXI_DDR_SCALE_CEIL_KHZ;
+    }
+    const uint32_t ddr = domain ? FUXI_MEMLAT(fuxi_memlat_ddr_gold, scaled) : FUXI_MEMLAT(fuxi_memlat_ddr_silver, scaled);
+    if (domain == 2u && cpu_khz > FUXI_DDRQOS_KHZ) r->ddr_qos = 1;
     if (l3 > r->l3_khz) r->l3_khz = l3;
     if (llcc > r->llcc_khz) r->llcc_khz = llcc;
     if (ddr > r->ddr_khz) r->ddr_khz = ddr;
@@ -224,6 +236,9 @@ static inline void fuxi_ddr_hot_update(struct fuxi_ddr_hot_state *st, uint32_t s
  *   next = 1.25 x utilisation, utilisation in kHz of the domain (walt_map_util_freq, target load 80);
  *   a CPU at 90 % or more of the window counts as at least hispeed_freq (waltgov_walt_adjust, hispeed_load);
  *   while a related thread group is active the utilisation is at least that of rtg_boost_freq;
+ *   a thread that has run for 9.5 ms raises its CPU's utilisation by sched_ed_boost (is_ed_task);
+ *   a CPU at 90 % or more with at least 75 % of it from threads younger than 100 ms of run time asks for the highest frequency (nl);
+ *   a thread that starts on a CPU and needs more than was asked for raises the frequency at once (waltgov_fast_switch);
  *   the up and down rate limits are 0 ([boot]), so each window's answer is voted at once.
  * The stock window is 8 ms at 120 Hz and 16 ms at 60 Hz ([perf] Id 0x1094, 2 and 4 ticks of 4 ms). Its governor adds the tasks'
  * demand, so a CPU has the frequency for a task as soon as it runs there: fuxi_walt_task_khz with the demand the scheduler keeps
@@ -244,6 +259,10 @@ enum { FUXI_TOUCH_BOOST_MS = 100, FUXI_TOUCH_L3_KHZ = 864000, FUXI_SCROLL_MAX_MS
 enum { FUXI_PRIME_UP = 95, FUXI_PRIME_DOWN = 85, FUXI_SCROLL_PRIME_UP = 0x23, FUXI_SCROLL_PRIME_DOWN = 0x0a };
 static const uint32_t fuxi_touch_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1228800, 1000000, 1000000 };
 static const uint32_t fuxi_scroll_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1100000, 1000000, 1000000 };
+/* [perf] Id 0x1081 Type 1, an app is launched: every CPU, L3, LLCC and DDR at their highest. */
+enum { FUXI_LAUNCH_BOOST_MS = 2000, FUXI_LAUNCH_L3_KHZ = 1804800, FUXI_LAUNCH_LLCC_KHZ = 1066000, FUXI_LAUNCH_DDR_KHZ = 4200000 };
+/* [boot] sched_ed_boost, in percent; [src] cpufreq_walt.c NL_RATIO. */
+enum { FUXI_WALT_ED_BOOST_PCT = 10, FUXI_WALT_NEW_LOAD_PCT = 75 };
 /* [boot] powerkey_input_boost_freq and _ms. */
 enum { FUXI_WAKE_BOOST_MS = 400 };
 static const uint32_t fuxi_wake_khz[FUXI_CPU_DOMAINS] FUXI_DCVS_RO_CONST = { 1785600, 2592000, 2476800 };
@@ -284,10 +303,13 @@ static inline uint32_t fuxi_walt_demand(struct fuxi_walt_cpu *c, uint32_t busy_p
     return mean > recent ? mean : recent;
 }
 /* The frequency one CPU asks of its domain. */
-static inline uint32_t fuxi_walt_next_khz(unsigned domain, uint32_t demand_khz, uint32_t busy_pm, int rtg_active)
+static inline uint32_t fuxi_walt_next_khz(unsigned domain, uint32_t demand_khz, uint32_t busy_pm, int rtg_active, int early, uint32_t new_khz)
 {
+    if (early) demand_khz += (uint32_t)((uint64_t)demand_khz * FUXI_WALT_ED_BOOST_PCT / 100u);   /* a thread has run for 9.5 ms */
     uint32_t khz = demand_khz + demand_khz / 4u;
     if (busy_pm >= FUXI_WALT_HISPEED_LOAD_PM && khz < fuxi_walt_hispeed_khz[domain]) khz = fuxi_walt_hispeed_khz[domain];
+    if (busy_pm >= FUXI_WALT_HISPEED_LOAD_PM && new_khz && new_khz >= (uint32_t)((uint64_t)demand_khz * FUXI_WALT_NEW_LOAD_PCT / 100u))
+        return UINT32_MAX;                                                                       /* mostly new threads: their need is unknown */
     if (rtg_active && khz < fuxi_walt_rtg_khz[domain]) khz = fuxi_walt_rtg_khz[domain];
     return khz;
 }
