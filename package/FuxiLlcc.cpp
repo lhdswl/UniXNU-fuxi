@@ -82,6 +82,8 @@ void write(uint32_t offset, uint32_t value) {
     reg(offset) = value;
     __asm__ volatile("dsb sy" ::: "memory");
 }
+// The control page of a slice. The stock driver touches only those it switches; reading one of another processor's resets the phone.
+uint32_t ownStatus(unsigned slice) {return kActivateOnInit & 1u << slice ? reg(status(slice)) : 0u;}
 bool poll(uint32_t offset, uint32_t bit, bool set) {
     for (unsigned us = 0; us <= 100; ++us) {
         if (!!(reg(offset) & bit) == set) return true;
@@ -150,7 +152,7 @@ extern "C" void fuxi_llcc_start(void) {
         gBefore[i][0] = reg(attr0(s));
         gBefore[i][1] = reg(attr1(s));
         gBefore[i][2] = reg(attr2(s));
-        gBefore[i][3] = reg(status(s));
+        gBefore[i][3] = ownStatus(s);
     }
     gError = runSteps(steps);
 }
@@ -182,7 +184,7 @@ extern "C" size_t fuxi_llcc_text(char *out, size_t capacity) {
     for (unsigned i = 0; gMap && i < kSlices; ++i) {
         const unsigned s = slices[i].id;
         n += (size_t)scnprintf(out + n, capacity - n, "slice %u kb=%u before=%#x,%#x,%#x status=%#x now=%#x,%#x,%#x status=%#x\n", s, slices[i].kb,
-                               gBefore[i][0], gBefore[i][1], gBefore[i][2], gBefore[i][3], reg(attr0(s)), reg(attr1(s)), reg(attr2(s)), reg(status(s)));
+                               gBefore[i][0], gBefore[i][1], gBefore[i][2], gBefore[i][3], reg(attr0(s)), reg(attr1(s)), reg(attr2(s)), ownStatus(s));
     }
     return n + 1;
 }
